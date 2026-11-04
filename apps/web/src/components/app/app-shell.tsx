@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FileText,
   LayoutDashboard,
+  List,
   LogOut,
   Package,
   Percent,
@@ -27,7 +28,21 @@ interface NavItem {
   label: string;
   icon: LucideIcon;
   perm: Permission;
+  /** Small note after the label, e.g. 'soon' for a page that isn't built. */
+  tag?: string;
 }
+
+/** Sales and RSR team members only see their own commission. */
+const AGENT_NAV: { section: string; items: NavItem[] }[] = [
+  {
+    section: 'My commission',
+    items: [
+      { to: '/', label: 'Dashboard', icon: LayoutDashboard, perm: 'dashboard:read' },
+      { to: '/runs', label: 'My weeks', icon: List, perm: 'runs:read' },
+      { to: '/statements', label: 'Statements', icon: FileText, perm: 'statements:read', tag: 'soon' },
+    ],
+  },
+];
 
 const NAV: { section: string; items: NavItem[] }[] = [
   { section: 'Overview', items: [{ to: '/', label: 'Dashboard', icon: LayoutDashboard, perm: 'dashboard:read' }] },
@@ -80,10 +95,10 @@ const CRUMBS: Record<string, string> = {
   settings: 'Settings',
 };
 
-function Breadcrumb() {
+function Breadcrumb({ agent }: { agent: boolean }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const parts = pathname.split('/').filter(Boolean);
-  const label = (p: string) => CRUMBS[p] ?? (p.length > 12 ? `${p.slice(0, 8)}…` : p);
+  const label = (p: string) => (agent && p === 'runs' ? 'My weeks' : (CRUMBS[p] ?? (p.length > 12 ? `${p.slice(0, 8)}…` : p)));
   const crumbs = [{ to: '/', label: 'Home' }, ...parts.map((p, i) => ({ to: `/${parts.slice(0, i + 1).join('/')}`, label: label(p) }))];
   return (
     <nav className="flex items-center gap-1 text-xs text-muted-foreground" aria-label="Breadcrumb">
@@ -114,45 +129,43 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex h-full">
-      {/* Sales and RSR team members have no menu for now: only the top bar with their name and Sign out. */}
-      {!agent && (
-        <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-card md:flex">
-          <div className="flex h-11 items-center gap-2 border-b border-border px-3">
-            <FileSpreadsheet className="size-4 text-primary" />
-            <div className="leading-tight">
-              <div className="text-[13px] font-semibold">Commissions</div>
-              <div className="text-[10px] text-muted-foreground">Oracle Petroleum</div>
-            </div>
+      <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-card md:flex">
+        <div className="flex h-11 items-center gap-2 border-b border-border px-3">
+          <FileSpreadsheet className="size-4 text-primary" />
+          <div className="leading-tight">
+            <div className="text-[13px] font-semibold">Commissions</div>
+            <div className="text-[10px] text-muted-foreground">Oracle Petroleum</div>
           </div>
-          <nav className="flex-1 overflow-y-auto px-2 py-2">
-            {NAV.map((s) => {
-              const items = s.items.filter((i) => can(i.perm));
-              if (!items.length) return null;
-              return (
-                <div key={s.section} className="mb-3">
-                  <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    {/* Finance sees Settings here too; "Admin" is only the heading for actual admins. */}
-                    {s.section === 'Admin' && !can('users:read') ? 'Setup' : s.section}
-                  </div>
-                  {items.map((i) => {
-                    const active = i.to === '/' ? pathname === '/' : pathname.startsWith(i.to);
-                    return (
-                      <Link key={i.to} to={i.to} className={cn('flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-accent', active && 'bg-accent font-medium text-primary')}>
-                        <i.icon className="size-3.5" />
-                        {i.label}
-                      </Link>
-                    );
-                  })}
+        </div>
+        <nav className="flex-1 overflow-y-auto px-2 py-2">
+          {(agent ? AGENT_NAV : NAV).map((s) => {
+            const items = s.items.filter((i) => can(i.perm));
+            if (!items.length) return null;
+            return (
+              <div key={s.section} className="mb-3">
+                <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {/* Finance sees Settings here too; "Admin" is only the heading for actual admins. */}
+                  {s.section === 'Admin' && !can('users:read') ? 'Setup' : s.section}
                 </div>
-              );
-            })}
-          </nav>
-        </aside>
-      )}
+                {items.map((i) => {
+                  const active = i.to === '/' ? pathname === '/' : pathname.startsWith(i.to);
+                  return (
+                    <Link key={i.to} to={i.to} className={cn('flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-accent', active && 'bg-accent font-medium text-primary')}>
+                      <i.icon className="size-3.5" />
+                      {i.label}
+                      {i.tag && <span className="ml-auto text-[10px] font-normal text-muted-foreground">{i.tag}</span>}
+                    </Link>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </nav>
+      </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-4">
-          {!agent && <Breadcrumb />}
-          <div className="ml-auto flex items-center gap-3">
+          <Breadcrumb agent={agent} />
+          <div className="flex items-center gap-3">
             <div className="text-right leading-tight">
               <div className="text-[13px] font-medium">{session?.user.displayName}</div>
               <div className="text-[10px] text-muted-foreground">
