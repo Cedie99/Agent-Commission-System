@@ -1,6 +1,6 @@
 import { createFileRoute, Outlet, redirect } from '@tanstack/react-router';
 import { AppShell, requiredPermission } from '@/components/app/app-shell';
-import { can, getSession } from '@/lib/auth';
+import { can, getSession, isAgentView } from '@/lib/auth';
 
 export const Route = createFileRoute('/_app')({
   beforeLoad: ({ location }) => {
@@ -9,6 +9,8 @@ export const Route = createFileRoute('/_app')({
     // The API refuses the data anyway; this keeps the page itself from showing.
     const perm = requiredPermission(location.pathname);
     if (perm && !can(perm)) throw redirect({ to: '/' });
+    // Sales and RSR team members only have the (empty) dashboard for now.
+    if (isAgentView() && location.pathname !== '/') throw redirect({ to: '/' });
   },
   component: () => (
     <AppShell>

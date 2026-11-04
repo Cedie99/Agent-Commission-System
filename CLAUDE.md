@@ -62,7 +62,8 @@ pnpm --filter @ocs/api smoke   # end-to-end check against a running API on a fre
 
 Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@ocs.local`, `finance@ocs.local`,
 `ssd@ocs.local`, `vp@ocs.local`, `as1@ocs.local` (AS-001), `ss1@ocs.local` (SS-001, Sales team) and `rsr1@ocs.local`
-(RSR-001, RSR team). The last three only ever see their own commission.
+(RSR-001, RSR team). The last three see an empty page for now (no menu, just their name and Sign out);
+`GET /my-commission` still returns only their own commission.
 
 ## Conventions
 
@@ -82,4 +83,5 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - Ledgers (SalesBond, Penalty, TPArrangement, VouchFund: tables only)
 - Microsoft Entra SSO (TODOs in `common/auth.ts` and `auth.module.ts`)
 - SM/NSM team visibility
+- A screen for Sales and RSR team members (theirs is empty for now; `GET /my-commission` and its tests remain)
 - Self-service password change and "forgot password" (Admin resets passwords on the Users page)

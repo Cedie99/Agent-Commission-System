@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import type { ComputeRunView } from '@ocs/shared';
 import { Peso, StatusBadge } from '@/components/app/format';
 import { AdminDashboard } from '@/components/app/admin-dashboard';
-import { MyCommissionDashboard } from '@/components/app/my-commission';
 import { Card, CardContent, CardHeader, CardTitle, PageHeader, Placeholder } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { can, getSession, isAgentView } from '@/lib/auth';
@@ -11,9 +10,9 @@ import { fmtDate } from '@/lib/utils';
 
 export const Route = createFileRoute('/_app/')({ component: Home });
 
-/** Sales and RSR team members land on their own commission, Admin on the admin dashboard, everyone else on the overview. */
+/** Admin lands on the admin dashboard, everyone else on the overview. Sales and RSR team members get an empty page for now. */
 function Home() {
-  if (isAgentView()) return <MyCommissionDashboard />;
+  if (isAgentView()) return null;
   if (can('admin:dashboard')) return <AdminDashboard />;
   return <Dashboard />;
 }
