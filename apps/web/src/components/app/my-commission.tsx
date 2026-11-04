@@ -8,6 +8,7 @@ import { bucketLabel, StatusBadge } from '@/components/app/format';
 import { StatTile } from '@/components/app/stat-tile';
 import { Alert, Card, CardHeader, CardTitle, PageHeader, Select } from '@/components/ui/primitives';
 import { api, type Paged } from '@/lib/api';
+import { getSession } from '@/lib/auth';
 import { cn, fmtRange, monthLabel, plural, recentMonths, runTypeLabel, todayIso } from '@/lib/utils';
 
 /** Lines loaded for one week; more than this is rare, and "Open the week" shows them all. */
@@ -19,6 +20,14 @@ const pricingLabel = (p: string | null) => (p === 'STANDARD' ? 'Standard' : p ==
 const componentLabel = (t: string) => t.charAt(0) + t.slice(1).toLowerCase();
 
 export function MyCommissionDashboard() {
+  // Only Account Specialists have a dashboard for now. Other Sales and RSR roles are paid by the SP monthly
+  // run, which isn't built yet, so their dashboard is left empty.
+  const roles = getSession()?.user.roles ?? [];
+  return roles.some((r) => runTypeFor(r) === 'AS_WEEKLY') ? <WeeklyCommission /> : null;
+}
+
+/** The Account Specialist's month: totals, a bar per week, unpaid invoices and the chosen week's lines. */
+function WeeklyCommission() {
   const [month, setMonth] = useState<string>();
   const [pickedRunId, setPickedRunId] = useState<string | null>(null);
   const view = useQuery({
@@ -78,18 +87,6 @@ export function MyCommissionDashboard() {
       }
     />
   );
-
-  // Sales and RSR roles other than AS are paid by the SP monthly run, which isn't built yet (the engine returns NOT_IMPLEMENTED).
-  if (runTypeFor(p.role) !== 'AS_WEEKLY') {
-    return (
-      <>
-        {header}
-        <Alert tone="info">
-          The system doesn't calculate {p.roleName} incentives yet. Once Finance sets the rules and approves a month, your commission will appear here.
-        </Alert>
-      </>
-    );
-  }
 
   return (
     <>
