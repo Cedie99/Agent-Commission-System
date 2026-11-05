@@ -71,6 +71,8 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - Roles and permissions: `PERMISSIONS` in `packages/shared/src/roles.ts`, used by `@RequirePermission()` in the API and by `can()` in the web nav.
 - Sign-in accounts: the Admin dashboard and the Users page (both use `components/app/user-dialogs.tsx`) / `apps/api/src/users` (Admin only). Sales and RSR team accounts must be linked to a
   person in People, and an Admin can't remove Admin from, or disable, their own account (`users/rules.ts`).
+- Colors: the web theme (`apps/web/src/index.css`) uses the login page's palette: brand green (`primary`, `brand`,
+  `brand-deep`), `gold` accents, near-black text. Use those tokens, not hex values; red/amber/green stay for status only.
 - Calendar dates are `'YYYY-MM-DD'` strings in the engine and on the wire, and `@db.Date` in the DB. Don't do timezone math.
 - After changing `packages/shared` or `packages/engine`, rebuild (`pnpm build:packages`), or keep `pnpm dev` running (tsup watch). The API consumes `dist/`.
 - Long work (import validation, run computation) runs in pg-boss jobs (`apps/api/src/jobs`). The UI polls status.

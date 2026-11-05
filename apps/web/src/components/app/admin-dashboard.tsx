@@ -207,7 +207,7 @@ function Welcome({ onCreateUser, onChangePassword }: { onCreateUser: () => void;
           <p className="mt-1 text-[13.5px] leading-relaxed text-white/70">{today}. Create sign-in accounts, change passwords, and keep the data and rules the system uses up to date.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button onClick={onCreateUser} className="h-9 bg-gold px-4 text-[#0a0a0a] hover:bg-gold/90">
+          <Button onClick={onCreateUser} className="h-9 bg-gold px-4 text-foreground hover:bg-gold/90">
             <UserPlus /> Create a user
           </Button>
           <Button onClick={onChangePassword} className="h-9 bg-white/10 px-4 text-white ring-1 ring-white/25 hover:bg-white/20">

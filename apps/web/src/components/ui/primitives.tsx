@@ -72,6 +72,8 @@ export function PageHeader({ title, description, actions }: { title: string; des
   return (
     <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
       <div>
+        {/* The short gold line from the login page, above every page title. */}
+        <div className="mb-2 h-[3px] w-8 rounded-full bg-gold" />
         <h1 className="text-lg font-semibold leading-tight">{title}</h1>
         {description && <p className="text-[13px] text-muted-foreground">{description}</p>}
       </div>
