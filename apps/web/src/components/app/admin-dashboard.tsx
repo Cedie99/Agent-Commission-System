@@ -1,13 +1,26 @@
-/** The Admin dashboard: commission, runs, exceptions, accounts and activity across the whole system. */
+/** The Admin dashboard: create users, change passwords, open every edit screen, and see the whole system at a glance. */
 import { Link } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { KeyRound, Pencil, Plus, UserPlus, Wrench, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
-import { commissionTeam, formatPHP, isPayeeScoped, type AdminActivityView, type AdminOverviewView, type RunStatus } from '@ocs/shared';
+import { commissionTeam, formatPHP, isPayeeScoped, type AdminActivityView, type AdminOverviewView, type RunStatus, type UserView } from '@ocs/shared';
 import { Peso, StatusBadge } from '@/components/app/format';
 import { StatTile } from '@/components/app/stat-tile';
+import { PasswordDialog, UserDialog, useUsers } from '@/components/app/user-dialogs';
+import { Button } from '@/components/ui/button';
 import { Alert, Badge, Card, CardHeader, CardTitle, PageHeader, Select } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { fmtDateTime, fmtRange, monthLabel, plural, recentMonths, runTypeLabel } from '@/lib/utils';
+
+/** Every screen where Admin adds or changes what the system uses, in plain words. */
+const EDIT_AREAS: { to: string; label: string; text: string }[] = [
+  { to: '/users', label: 'Users', text: 'Sign-in accounts: roles, linked person, and who can sign in' },
+  { to: '/people', label: 'People', text: 'Sales and RSR team members, who they report to, start and end dates' },
+  { to: '/customers', label: 'Customers', text: 'ERIC6 customers, their channel and account type' },
+  { to: '/products', label: 'Products', text: 'ERIC6 products, liters per unit and category' },
+  { to: '/rates', label: 'Rates & Pricelists', text: 'Commission rates and list prices (SRP), each from an effective date' },
+  { to: '/settings', label: 'Settings', text: 'Engine rules, and how the columns of import files are read' },
+];
 
 /** Who acts next on a run that isn't locked yet (docs/user-workflow.md). */
 const NEXT_STEP: Partial<Record<RunStatus, string>> = {
@@ -57,11 +70,153 @@ const ACTION_LABELS: Record<string, string> = {
   'importMapping.update': 'Updated an import mapping',
   'user.create': 'Added a sign-in account',
   'user.update': 'Updated a sign-in account',
-  'user.password': 'Reset a password',
+  'user.password': 'Changed a password',
 };
 const activityLabel = (a: AdminActivityView) => (a.action === 'run.transition' ? (TRANSITION_LABELS[a.toStatus ?? ''] ?? 'Changed a run') : (ACTION_LABELS[a.action] ?? a.action));
 
 export function AdminDashboard() {
+  /** undefined: closed; null: a new account. */
+  const [editing, setEditing] = useState<UserView | null>();
+  /** undefined: closed; null: pick the account in the dialog. */
+  const [passwordFor, setPasswordFor] = useState<string | null>();
+
+  return (
+    <>
+      <PageHeader title="Admin dashboard" description="Create sign-in accounts, change passwords and edit what the system uses. The overview below covers the whole system." />
+
+      <div className="mb-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <ActionCard icon={UserPlus} title="Create a user" text="Add a sign-in account and pick its roles. Sales and RSR team accounts are linked to their person, which decides whose commission they see.">
+          <Button onClick={() => setEditing(null)}>
+            <Plus /> New user
+          </Button>
+        </ActionCard>
+        <ActionCard icon={KeyRound} title="Change a password" text="Set a new password for any account, including your own. It works the next time they sign in.">
+          <Button variant="outline" onClick={() => setPasswordFor(null)}>
+            <KeyRound /> Change password
+          </Button>
+        </ActionCard>
+        <Card className="p-3 sm:col-span-2">
+          <CardLabel icon={Wrench} title="Edit features" />
+          <p className="mb-2 text-xs text-muted-foreground">Open a screen to add or change what the system uses.</p>
+          <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+            {EDIT_AREAS.map((a) => (
+              <Link key={a.to} to={a.to} className="rounded-md px-1.5 py-1 hover:bg-accent">
+                <div className="text-[13px] font-medium text-primary">{a.label}</div>
+                <div className="text-xs text-muted-foreground">{a.text}</div>
+              </Link>
+            ))}
+          </div>
+        </Card>
+      </div>
+
+      <Accounts onEdit={setEditing} onPassword={setPasswordFor} />
+      <Overview />
+
+      <UserDialog user={editing} onClose={() => setEditing(undefined)} />
+      <PasswordDialog userId={passwordFor} onClose={() => setPasswordFor(undefined)} />
+    </>
+  );
+}
+
+function CardLabel({ icon: Icon, title }: { icon: LucideIcon; title: string }) {
+  return (
+    <div className="mb-1 flex items-center gap-2 text-[13px] font-semibold">
+      <Icon className="size-4 text-primary" />
+      {title}
+    </div>
+  );
+}
+
+function ActionCard({ icon, title, text, children }: { icon: LucideIcon; title: string; text: string; children: React.ReactNode }) {
+  return (
+    <Card className="flex flex-col p-3">
+      <CardLabel icon={icon} title={title} />
+      <p className="text-xs text-muted-foreground">{text}</p>
+      <div className="mt-auto pt-3">{children}</div>
+    </Card>
+  );
+}
+
+/** Every sign-in account, with Edit and Change password on each row. */
+function Accounts({ onEdit, onPassword }: { onEdit: (u: UserView) => void; onPassword: (id: string) => void }) {
+  const users = useUsers();
+  const list = users.data ?? [];
+  const active = list.filter((u) => u.isActive);
+  const team = active.filter((u) => commissionTeam(u.roles) !== null && isPayeeScoped(u.roles)).length;
+  const disabled = list.length - active.length;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>Sign-in accounts</CardTitle>
+          <p className="text-xs text-muted-foreground">Everyone who can sign in. Edit changes their roles, linked person, or whether they can sign in.</p>
+        </div>
+        <span className="text-right text-xs text-muted-foreground">
+          {plural(active.length, 'active account')} · {team} Sales and RSR team · {active.length - team} staff
+          {disabled > 0 && ` · ${disabled} disabled`}
+        </span>
+      </CardHeader>
+      {users.error && <Alert className="m-3">{users.error.message}</Alert>}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] text-[12.5px]">
+          <thead className="bg-muted text-[11px] text-muted-foreground">
+            <tr>
+              <th className="px-3 py-1.5 text-left font-medium">Email</th>
+              <th className="px-3 py-1.5 text-left font-medium">Role</th>
+              <th className="px-3 py-1.5 text-left font-medium">Person</th>
+              <th className="px-3 py-1.5 text-left font-medium">Last sign-in</th>
+              <th className="px-3 py-1.5 text-right font-medium">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {users.isLoading && (
+              <tr>
+                <td colSpan={5} className="px-3 py-4 text-center text-muted-foreground">
+                  Loading…
+                </td>
+              </tr>
+            )}
+            {list.map((u) => {
+              const t = commissionTeam(u.roles);
+              return (
+                <tr key={u.id} className="border-t border-border">
+                  <td className="px-3 py-1">
+                    {u.email}
+                    {!u.isActive && (
+                      <Badge tone="outline" className="ml-2">
+                        disabled
+                      </Badge>
+                    )}
+                  </td>
+                  <td className="px-3 py-1">
+                    {u.roles.join(', ')}
+                    {t && isPayeeScoped(u.roles) && <span className="text-muted-foreground"> · {t}</span>}
+                  </td>
+                  <td className="px-3 py-1 text-muted-foreground">{u.personCode ? `${u.personCode} · ${u.personName}` : '—'}</td>
+                  <td className="px-3 py-1 text-muted-foreground">{u.lastLoginAt ? fmtDateTime(u.lastLoginAt) : 'never'}</td>
+                  <td className="px-3 py-1">
+                    <div className="flex justify-end gap-1">
+                      <Button size="sm" variant="ghost" onClick={() => onEdit(u)}>
+                        <Pencil /> Edit
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => onPassword(u.id)}>
+                        <KeyRound /> Change password
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+/** Commission, runs, exceptions and activity across the whole system, for the month picked. */
+function Overview() {
   const [month, setMonth] = useState<string>();
   const view = useQuery({
     queryKey: ['admin-overview', month ?? 'latest'],
@@ -69,8 +224,8 @@ export function AdminDashboard() {
     placeholderData: keepPreviousData,
   });
 
-  if (view.isLoading) return <div className="text-muted-foreground">Loading…</div>;
-  if (view.error) return <Alert>{view.error.message}</Alert>;
+  if (view.isLoading) return <div className="mt-5 text-muted-foreground">Loading…</div>;
+  if (view.error) return <Alert className="mt-5">{view.error.message}</Alert>;
   const v = view.data;
   if (!v) return null;
 
@@ -82,33 +237,30 @@ export function AdminDashboard() {
     [n.DRAFT && `${n.DRAFT} to submit`, n.SUBMITTED && `${n.SUBMITTED} to approve`, n.APPROVED && `${n.APPROVED} to lock`, n.FAILED && `${n.FAILED} failed`, calculating && `${calculating} calculating`]
       .filter(Boolean)
       .join(' · ') || 'every run is locked';
-  const active = v.accounts.filter((a) => a.active);
-  const teamLogins = active.filter((a) => commissionTeam(a.roles) !== null && isPayeeScoped(a.roles)).length;
-  const disabled = v.accounts.length - active.length;
   const months = [...new Set([v.month, ...recentMonths(12)])].sort().reverse();
 
   return (
     <>
-      <PageHeader
-        title="Admin dashboard"
-        description="Commission, runs, exceptions and accounts across the whole system."
-        actions={
-          <>
-            <label htmlFor="admin-month" className="text-xs text-muted-foreground">
-              Month
-            </label>
-            <Select id="admin-month" value={v.month} onChange={(e) => setMonth(e.target.value)} className="w-40">
-              {months.map((m) => (
-                <option key={m} value={m}>
-                  {monthLabel(m)}
-                </option>
-              ))}
-            </Select>
-          </>
-        }
-      />
+      <div className="mb-2 mt-5 flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold">Overview</h2>
+          <p className="text-xs text-muted-foreground">Commission, runs and exceptions across the whole system. The month changes the commission figure.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <label htmlFor="admin-month" className="text-xs text-muted-foreground">
+            Month
+          </label>
+          <Select id="admin-month" value={v.month} onChange={(e) => setMonth(e.target.value)} className="w-40">
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {monthLabel(m)}
+              </option>
+            ))}
+          </Select>
+        </div>
+      </div>
 
-      <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-3 grid gap-3 sm:grid-cols-3">
         <StatTile
           label={`Commission approved · ${monthLabel(v.month, false)}`}
           value={formatPHP(c.approved)}
@@ -117,7 +269,6 @@ export function AdminDashboard() {
         />
         <StatTile label="Runs needing action" value={String(actionCount)} sub={actionSub} />
         <StatTile label="Open exceptions" value={String(v.exceptions.open)} tone={v.exceptions.open > 0 ? 'danger' : undefined} sub={v.exceptions.open > 0 ? 'lines held at ₱0 until fixed' : 'nothing is held'} />
-        <StatTile label="Sign-in accounts" value={String(active.length)} sub={`${teamLogins} Sales and RSR team · ${active.length - teamLogins} staff${disabled > 0 ? ` · ${disabled} disabled` : ''}`} />
       </div>
 
       <div className="grid gap-3 lg:grid-cols-[3fr_2fr]">
@@ -184,49 +335,7 @@ export function AdminDashboard() {
           ))}
         </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>Sign-in accounts</CardTitle>
-            <span className="text-xs text-muted-foreground">{plural(v.accounts.length, 'account')}</span>
-          </CardHeader>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-[12.5px]">
-              <thead className="bg-muted text-[11px] text-muted-foreground">
-                <tr>
-                  <th className="px-3 py-1.5 text-left font-medium">Email</th>
-                  <th className="px-3 py-1.5 text-left font-medium">Role</th>
-                  <th className="px-3 py-1.5 text-left font-medium">Person</th>
-                  <th className="px-3 py-1.5 text-left font-medium">Last sign-in</th>
-                </tr>
-              </thead>
-              <tbody>
-                {v.accounts.map((a) => {
-                  const team = commissionTeam(a.roles);
-                  return (
-                    <tr key={a.id} className="border-t border-border">
-                      <td className="px-3 py-1.5">
-                        {a.email}
-                        {!a.active && (
-                          <Badge tone="outline" className="ml-2">
-                            disabled
-                          </Badge>
-                        )}
-                      </td>
-                      <td className="px-3 py-1.5">
-                        {a.roles.join(', ')}
-                        {team && isPayeeScoped(a.roles) && <span className="text-muted-foreground"> · {team}</span>}
-                      </td>
-                      <td className="px-3 py-1.5 text-muted-foreground">{a.personCode ? `${a.personCode} · ${a.personName}` : '—'}</td>
-                      <td className="px-3 py-1.5 text-muted-foreground">{a.lastLoginAt ? fmtDateTime(a.lastLoginAt) : 'never'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-
-        <Card>
+        <Card className="lg:col-span-2">
           <CardHeader>
             <CardTitle>Recent activity</CardTitle>
           </CardHeader>

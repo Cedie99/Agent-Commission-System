@@ -51,9 +51,9 @@ The other dev users are `admin@`, `ssd@`, `vp@`, `as1@`, `ss1@` and `rsr1@ocs.lo
 4. **Submit** (finance) → **Approve** (sign in as vp) → **Lock** (finance). A locked run can't be changed.
 5. Sign in as `as1@ocs.local`: the dashboard is empty for now, and **My weeks** lists the approved and locked AS weekly runs.
    `GET /my-commission` still returns only your own commission (₱11,400.00 for October 2026), with no confidential details.
-6. Sign in as `admin@ocs.local`: the **Admin dashboard** shows the month's approved commission, runs that need action,
-   open exceptions, sign-in accounts and recent activity. Admin creates sign-in accounts and resets passwords on **Users**,
-   and edits People, Products and Settings from their pages.
+6. Sign in as `admin@ocs.local`: the **Admin dashboard** starts with **Create a user**, **Change a password** and **Edit features**
+   (links to Users, People, Customers, Products, Rates & Pricelists and Settings). Below that: every sign-in account with
+   **Edit** and **Change password**, then the month's approved commission, runs that need action, open exceptions and recent activity.
 
 ## Commands
 
