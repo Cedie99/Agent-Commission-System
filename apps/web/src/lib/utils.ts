@@ -10,11 +10,6 @@ export function plural(n: number, word: string) {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-/** 'AS_WEEKLY' → 'AS weekly', 'SP_MONTHLY' → 'SP monthly'. */
-export function runTypeLabel(t: string | null | undefined) {
-  return t === 'AS_WEEKLY' ? 'AS weekly' : t === 'SP_MONTHLY' ? 'SP monthly' : (t ?? '');
-}
-
 export function fmtDateTime(iso: string | null | undefined) {
   if (!iso) return '';
   const d = new Date(iso);
@@ -29,14 +24,6 @@ export function fmtDate(iso: string | null | undefined) {
   if (!iso) return '';
   const [y, m, d] = iso.slice(0, 10).split('-');
   return `${MONTHS[Number.parseInt(m!, 10) - 1]} ${d}, ${y}`;
-}
-
-/** Two 'YYYY-MM-DD' dates → 'Oct 5 – 11' or 'Sep 28 – Oct 4' (', 2026' appended when withYear). */
-export function fmtRange(start: string, end: string, withYear = false) {
-  const [, sm, sd] = start.split('-').map((p) => Number.parseInt(p, 10));
-  const [ey, em, ed] = end.split('-').map((p) => Number.parseInt(p, 10));
-  const range = sm === em ? `${MONTHS[sm! - 1]} ${sd} – ${ed}` : `${MONTHS[sm! - 1]} ${sd} – ${MONTHS[em! - 1]} ${ed}`;
-  return withYear ? `${range}, ${ey}` : range;
 }
 
 /** 'YYYY-MM' → 'October 2026' (or just 'October'). */
