@@ -20,6 +20,10 @@
   --color-success: #067647;
   --color-warning: #b54708;
   --color-ring: #3b6ea5;
+  /* Brand, from the app icon (the login page uses the same green and gold). */
+  --color-brand: #0e4d30;
+  --color-brand-deep: #08301d;
+  --color-gold: #f5c518;
 
   --radius-sm: 4px;
   --radius-md: 6px;
