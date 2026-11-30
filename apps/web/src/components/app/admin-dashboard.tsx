@@ -9,14 +9,12 @@ import { Alert, Badge, Card, CardHeader, CardTitle, PageHeader, Select } from '@
 import { api } from '@/lib/api';
 import { fmtDateTime, fmtRange, monthLabel, plural, recentMonths, runTypeLabel } from '@/lib/utils';
 
-/** Who acts next on a run that isn't locked yet (docs/user-workflow.md). */
+/** Who acts next on a run that isn't locked yet. No approval step: Finance finalizes directly. */
 const NEXT_STEP: Partial<Record<RunStatus, string>> = {
   QUEUED: 'Calculating…',
   COMPUTING: 'Calculating…',
   FAILED: 'Finance: fix the problem and recompute',
-  DRAFT: 'Finance: review and submit',
-  SUBMITTED: 'SSD or VP: approve or return',
-  APPROVED: 'Finance: lock',
+  DRAFT: 'Finance: review and finalize',
 };
 
 /** Exception codes in plain words (docs/commission-rules.md, section 6). */
@@ -33,7 +31,7 @@ const EXCEPTION_LABELS: Record<string, string> = {
   NOT_IMPLEMENTED: 'The rule is not built yet',
 };
 
-const TRANSITION_LABELS: Record<string, string> = { SUBMITTED: 'Submitted a run', APPROVED: 'Approved a run', LOCKED: 'Locked a run', DRAFT: 'Returned a run to draft' };
+const TRANSITION_LABELS: Record<string, string> = { LOCKED: 'Finalized (locked) a run' };
 const ACTION_LABELS: Record<string, string> = {
   'run.create': 'Created a run',
   'run.recompute': 'Recalculated a run',
@@ -76,12 +74,9 @@ export function AdminDashboard() {
 
   const c = v.commission;
   const n = v.runs.counts;
-  const actionCount = (['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT', 'SUBMITTED', 'APPROVED'] as const).reduce((sum, s) => sum + (n[s] ?? 0), 0);
+  const actionCount = (['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT'] as const).reduce((sum, s) => sum + (n[s] ?? 0), 0);
   const calculating = (n.QUEUED ?? 0) + (n.COMPUTING ?? 0);
-  const actionSub =
-    [n.DRAFT && `${n.DRAFT} to submit`, n.SUBMITTED && `${n.SUBMITTED} to approve`, n.APPROVED && `${n.APPROVED} to lock`, n.FAILED && `${n.FAILED} failed`, calculating && `${calculating} calculating`]
-      .filter(Boolean)
-      .join(' · ') || 'every run is locked';
+  const actionSub = [n.DRAFT && `${n.DRAFT} to finalize`, n.FAILED && `${n.FAILED} failed`, calculating && `${calculating} calculating`].filter(Boolean).join(' · ') || 'every run is locked';
   const active = v.accounts.filter((a) => a.active);
   const teamLogins = active.filter((a) => commissionTeam(a.roles) !== null && isPayeeScoped(a.roles)).length;
   const disabled = v.accounts.length - active.length;
@@ -110,10 +105,10 @@ export function AdminDashboard() {
 
       <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
-          label={`Commission approved · ${monthLabel(v.month, false)}`}
-          value={formatPHP(c.approved)}
+          label={`Commission finalized · ${monthLabel(v.month, false)}`}
+          value={formatPHP(c.locked)}
           tone="primary"
-          sub={`${plural(c.approvedRuns, 'run')} approved or locked${c.inProgressRuns > 0 ? ` · ${formatPHP(c.inProgress)} still in draft or approval` : ''}`}
+          sub={`${plural(c.lockedRuns, 'run')} locked${c.inProgressRuns > 0 ? ` · ${formatPHP(c.inProgress)} still in draft` : ''}`}
         />
         <StatTile label="Runs needing action" value={String(actionCount)} sub={actionSub} />
         <StatTile label="Open exceptions" value={String(v.exceptions.open)} tone={v.exceptions.open > 0 ? 'danger' : undefined} sub={v.exceptions.open > 0 ? 'lines held at ₱0 until fixed' : 'nothing is held'} />

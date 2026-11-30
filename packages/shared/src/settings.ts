@@ -10,7 +10,7 @@ import { isDecimalString } from './money';
 const unique = (list: readonly unknown[]) => new Set(list).size === list.length;
 const message = (text: string) => ({ errorMap: () => ({ message: text }) });
 const bucket = z.enum(TERM_BUCKETS, message('Unknown term bucket: use COD, 30, 60, 90, 120 or beyond 120 days'));
-const channelList = z.array(z.enum(CHANNELS, message('Unknown channel: use EU, DL, DR, TB or RM'))).refine(unique, 'Pick each channel only once');
+const channelList = z.array(z.enum(CHANNELS, message('Unknown channel: use EU, DL, DR, TB, PL or RM'))).refine(unique, 'Pick each channel only once');
 const days = z.number({ invalid_type_error: 'Enter a whole number of days' }).int('Enter a whole number of days').min(0, 'Days can’t be negative');
 
 export const ENGINE_SETTING_SCHEMAS = {

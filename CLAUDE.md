@@ -37,8 +37,9 @@ samples/          sample ERIC6-style import files matching the default column ma
    - `RedactionInterceptor` (`apps/api/src/common/redaction.ts`) strips `graceDays`, `actualDays`, `internalNotes`, `rulesetSnapshot` and `isConfidential` settings for every role outside `CONFIDENTIAL_VIEWER_ROLES` (ADMIN, FINANCE). It is a whitelist.
    - Tests cover this: `apps/api/test/redaction.test.ts`, the engine confidentiality tests, and the smoke test.
 4. **Rates are effective-dated, and runs snapshot their RuleSet.**
-   - Never edit a rate version used by an APPROVED/LOCKED run. Create a new version.
-   - LOCKED runs are immutable, enforced in the API and by DB triggers (migration `locked_run_immutability`). `AuditLog` is append-only.
+   - Never edit a rate version used by a LOCKED run. Create a new version.
+   - There is no approval step: a run goes `DRAFT → LOCKED` directly (Finance/Admin via `runs:lock`); Finance already sees a `DRAFT` run's real computed totals.
+   - LOCKED runs can't be *edited* in place — but committed imports and locked runs **can be deleted** (by design; `imports:write` / `runs:create`), which cascades away everything computed from them, including from other runs. There is no DB-level immutability guard anymore. `AuditLog` is still append-only: a delete is recorded, not reversible, and doesn't preserve what was deleted.
 5. **Every write is audited.**
    - `AuditInterceptor` logs all POST/PUT/PATCH/DELETE.
    - Services also call `AuditService.log()` with before/after for domain events.

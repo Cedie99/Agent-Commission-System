@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { RoleCode, RunStatus, RunType } from '../enums';
 import { zYearMonth } from '../zod';
 
-/** GET /admin/overview?month=YYYY-MM. Without a month the API picks the latest month with an approved or locked run. */
+/** GET /admin/overview?month=YYYY-MM. Without a month the API picks the latest month with a locked run. */
 export const AdminOverviewQuery = z.object({ month: zYearMonth.optional() });
 export type AdminOverviewQuery = z.infer<typeof AdminOverviewQuery>;
 
@@ -11,10 +11,10 @@ export interface AdminOverviewView {
   /** 'YYYY-MM' of the commission figures. */
   month: string;
   commission: {
-    /** All payees, runs APPROVED or LOCKED in the month. */
-    approved: string;
-    approvedRuns: number;
-    /** Runs still DRAFT or SUBMITTED in the month: not final, may change. */
+    /** All payees, runs LOCKED (final) in the month. */
+    locked: string;
+    lockedRuns: number;
+    /** Runs still being computed or in DRAFT in the month: not final, may change. */
     inProgress: string;
     inProgressRuns: number;
   };

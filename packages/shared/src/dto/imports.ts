@@ -18,13 +18,15 @@ export interface ImportFieldDef {
 
 export const SALES_FIELDS: ImportFieldDef[] = [
   { field: 'invoiceNo', label: 'Invoice No', required: true, kind: 'string' },
-  { field: 'lineNo', label: 'Line No', required: true, kind: 'int' },
+  { field: 'lineNo', label: 'Line No', required: false, kind: 'int', help: "If absent: assigned in the file's row order, per invoice" },
   { field: 'invoiceDate', label: 'Invoice Date', required: true, kind: 'date' },
-  { field: 'customerCode', label: 'Customer Code', required: true, kind: 'string', help: 'ERIC6 customer code; must exist in Customers' },
+  { field: 'customerCode', label: 'Customer Code', required: false, kind: 'string', help: 'ERIC6 customer code; must exist in Customers. Required if Customer Name is absent' },
+  { field: 'customerName', label: 'Customer Name', required: false, kind: 'string', help: 'Matched by exact name (case-insensitive) if Customer Code is absent' },
   { field: 'productCode', label: 'Product Code', required: true, kind: 'string', help: 'ERIC6 item code; must exist in Products' },
   { field: 'qty', label: 'Quantity', required: true, kind: 'decimal' },
-  { field: 'unitPrice', label: 'Unit Price', required: true, kind: 'decimal' },
-  { field: 'statedTermDays', label: 'Terms (days)', required: true, kind: 'int', help: '0 = COD' },
+  { field: 'unitPrice', label: 'Unit Price', required: false, kind: 'decimal', help: 'Required if Amount is absent' },
+  { field: 'lineAmount', label: 'Amount', required: false, kind: 'decimal', help: 'Line total. If Unit Price is absent: Unit Price = Amount ÷ Quantity' },
+  { field: 'statedTermDays', label: 'Terms (days)', required: false, kind: 'int', help: '0 = COD. If absent: the line is held as an exception (UNMAPPED_STATED_TERM) until Finance provides it' },
   { field: 'liters', label: 'Liters', required: false, kind: 'decimal', help: 'If absent: qty × product liters/unit' },
   { field: 'pricelistPrice', label: 'Pricelist Price (SRP)', required: false, kind: 'decimal', help: 'If absent: looked up from Pricelists by invoice date' },
   { field: 'approvedStandardDiscount', label: 'Approved Std Discount', required: false, kind: 'bool' },
@@ -45,9 +47,41 @@ export const COLLECTION_FIELDS: ImportFieldDef[] = [
   { field: 'paymentDate', label: 'Payment Date', required: false, kind: 'date' },
 ];
 
+/**
+ * The one "Collection Import": a raw ERP export carries sales fields and collection fields on the
+ * same row (Item Description, OR/CR Date, OR No. etc. all alongside the invoice line), so a single
+ * upload creates both SalesInvoiceLine and Collection records. Replaces the separate SALES and
+ * COLLECTIONS imports (SALES_FIELDS/COLLECTION_FIELDS above are kept only so historical SALES
+ * batches and mappings still render; nothing new is created with that shape).
+ */
+export const COLLECTION_IMPORT_FIELDS: ImportFieldDef[] = [
+  { field: 'invoiceNo', label: 'Invoice No', required: true, kind: 'string' },
+  { field: 'lineNo', label: 'Line No', required: false, kind: 'int', help: "If absent: assigned in the file's row order, per invoice" },
+  { field: 'invoiceDate', label: 'Invoice Date', required: true, kind: 'date' },
+  { field: 'customerCode', label: 'Customer Code', required: false, kind: 'string', help: 'ERIC6 customer code; must exist in Customers. Required if Customer Name is absent' },
+  { field: 'customerName', label: 'Customer Name', required: false, kind: 'string', help: 'Matched by exact name (case-insensitive) if Customer Code is absent' },
+  { field: 'productCode', label: 'Product Code', required: true, kind: 'string', help: 'ERIC6 item code; must exist in Products' },
+  { field: 'itemDescription', label: 'Item Description', required: true, kind: 'string', help: 'Used to derive packaging and liters (Quantity × packaging multiplier)' },
+  { field: 'qty', label: 'Quantity', required: true, kind: 'decimal' },
+  { field: 'unitPrice', label: 'Unit Price', required: false, kind: 'decimal', help: 'Required if Amount is absent' },
+  { field: 'lineAmount', label: 'Amount', required: false, kind: 'decimal', help: 'Line total. If Unit Price is absent: Unit Price = Amount ÷ Quantity' },
+  { field: 'statedTermDays', label: 'Terms (days)', required: false, kind: 'int', help: '0 = COD. If absent: the line is held as an exception (UNMAPPED_STATED_TERM) until Finance provides it' },
+  { field: 'liters', label: 'Liters', required: false, kind: 'decimal', help: 'If absent: derived from Item Description (packaging) × Quantity' },
+  { field: 'pricelistPrice', label: 'Pricelist Price (SRP)', required: false, kind: 'decimal', help: 'If absent: looked up from Pricelists by invoice date' },
+  { field: 'approvedStandardDiscount', label: 'Approved Std Discount', required: false, kind: 'bool' },
+  { field: 'invoiceTotal', label: 'Invoice Total', required: false, kind: 'decimal', help: 'Gross invoice amount used for the full-collection test' },
+  { field: 'channel', label: 'Channel', required: false, kind: 'enum', help: 'Overrides the customer master' },
+  { field: 'salesman', label: 'Salesman', required: false, kind: 'string', help: '"AS / SS / SM" joined by "/"; each part is matched against People (name or alias). Unmatched text (e.g. "In House") falls through to the Customer master' },
+  { field: 'asCode', label: 'AS Code', required: false, kind: 'string', help: 'Overrides both the customer master and the Salesman column' },
+  { field: 'ssCode', label: 'SS Code', required: false, kind: 'string' },
+  { field: 'smCode', label: 'SM Code', required: false, kind: 'string' },
+  { field: 'reference', label: 'OR / CR No', required: false, kind: 'string', help: 'Together with OR / CR Date: creates a Collection for this invoice (full amount of its lines in this file)' },
+  { field: 'collectionDate', label: 'OR / CR Date', required: false, kind: 'date' },
+];
+
 export const FIELDS_BY_TYPE: Record<ImportType, ImportFieldDef[]> = {
   SALES: SALES_FIELDS,
-  COLLECTIONS: COLLECTION_FIELDS,
+  COLLECTIONS: COLLECTION_IMPORT_FIELDS,
 };
 
 export const ImportMappingConfig = z.object({
@@ -148,13 +182,15 @@ export function salesRowSchema(trueValues: string[]) {
   return z
     .object({
       invoiceNo: stringCell('Invoice No', true),
-      lineNo: intCell('Line No', true),
+      lineNo: intCell('Line No', false),
       invoiceDate: dateCell('Invoice Date', true),
-      customerCode: stringCell('Customer Code', true),
+      customerCode: stringCell('Customer Code', false),
+      customerName: stringCell('Customer Name', false),
       productCode: stringCell('Product Code', true),
       qty: requiredDecimal('Quantity'),
-      unitPrice: requiredDecimal('Unit Price'),
-      statedTermDays: intCell('Terms', true),
+      unitPrice: decimalCell('Unit Price'),
+      lineAmount: decimalCell('Amount'),
+      statedTermDays: intCell('Terms', false),
       liters: decimalCell('Liters'),
       pricelistPrice: decimalCell('Pricelist Price'),
       approvedStandardDiscount: boolCell(trueValues),
@@ -164,13 +200,81 @@ export function salesRowSchema(trueValues: string[]) {
       ssCode: stringCell('SS Code', false),
       smCode: stringCell('SM Code', false),
     })
-    .superRefine((r, ctx) => {
-      if (r.unitPrice !== null && D(r.unitPrice).isNegative()) {
+    .transform((r, ctx) => {
+      if (!r.customerCode && !r.customerName) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['customerCode'], message: 'Customer Code or Customer Name is required' });
+      }
+      let unitPrice = r.unitPrice;
+      if (unitPrice === null) {
+        if (r.lineAmount === null) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['unitPrice'], message: 'Unit Price or Amount is required' });
+        } else if (r.qty !== null && D(r.qty).gt(0)) {
+          unitPrice = D(r.lineAmount).div(D(r.qty)).toFixed(4);
+        } else {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['unitPrice'], message: 'Cannot derive Unit Price from Amount: Quantity is zero' });
+        }
+      }
+      if (unitPrice !== null && D(unitPrice).isNegative()) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['unitPrice'], message: 'Unit Price cannot be negative' });
       }
+      return { ...r, unitPrice };
     });
 }
 export type SalesRow = z.infer<ReturnType<typeof salesRowSchema>>;
+
+/** Splits a "AS / SS / SM" Salesman column on "/"; blank segments are null. */
+export function splitSalesman(raw: string | null): { as: string | null; ss: string | null; sm: string | null } {
+  const [as, ss, sm] = (raw ?? '').split('/').map((s) => s.trim() || null);
+  return { as: as ?? null, ss: ss ?? null, sm: sm ?? null };
+}
+
+export function collectionImportRowSchema(trueValues: string[]) {
+  return z
+    .object({
+      invoiceNo: stringCell('Invoice No', true),
+      lineNo: intCell('Line No', false),
+      invoiceDate: dateCell('Invoice Date', true),
+      customerCode: stringCell('Customer Code', false),
+      customerName: stringCell('Customer Name', false),
+      productCode: stringCell('Product Code', true),
+      itemDescription: stringCell('Item Description', true),
+      qty: requiredDecimal('Quantity'),
+      unitPrice: decimalCell('Unit Price'),
+      lineAmount: decimalCell('Amount'),
+      statedTermDays: intCell('Terms', false),
+      liters: decimalCell('Liters'),
+      pricelistPrice: decimalCell('Pricelist Price'),
+      approvedStandardDiscount: boolCell(trueValues),
+      invoiceTotal: decimalCell('Invoice Total'),
+      channel: enumCell('Channel', CHANNELS),
+      salesman: stringCell('Salesman', false),
+      asCode: stringCell('AS Code', false),
+      ssCode: stringCell('SS Code', false),
+      smCode: stringCell('SM Code', false),
+      reference: stringCell('OR / CR No', false),
+      collectionDate: dateCell('OR / CR Date', false),
+    })
+    .transform((r, ctx) => {
+      if (!r.customerCode && !r.customerName) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['customerCode'], message: 'Customer Code or Customer Name is required' });
+      }
+      let unitPrice = r.unitPrice;
+      if (unitPrice === null) {
+        if (r.lineAmount === null) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['unitPrice'], message: 'Unit Price or Amount is required' });
+        } else if (r.qty !== null && D(r.qty).gt(0)) {
+          unitPrice = D(r.lineAmount).div(D(r.qty)).toFixed(4);
+        } else {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['unitPrice'], message: 'Cannot derive Unit Price from Amount: Quantity is zero' });
+        }
+      }
+      if (unitPrice !== null && D(unitPrice).isNegative()) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['unitPrice'], message: 'Unit Price cannot be negative' });
+      }
+      return { ...r, unitPrice };
+    });
+}
+export type CollectionImportRow = z.infer<ReturnType<typeof collectionImportRowSchema>>;
 
 export function collectionRowSchema() {
   return z

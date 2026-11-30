@@ -7,46 +7,34 @@ const as = { id: 'u-as', roles: ['AS'] as const };
 const admin = { id: 'u-admin', roles: ['ADMIN'] as const };
 
 describe('run status transitions', () => {
-  it('happy path: draft → submitted → approved → locked', () => {
-    expect(checkTransition({ status: 'DRAFT', submittedById: null }, 'SUBMITTED', finance).ok).toBe(true);
-    expect(checkTransition({ status: 'SUBMITTED', submittedById: finance.id }, 'APPROVED', vp).ok).toBe(true);
-    expect(checkTransition({ status: 'APPROVED', submittedById: finance.id }, 'LOCKED', finance).ok).toBe(true);
+  it('happy path: draft → locked, no approval step', () => {
+    expect(checkTransition({ status: 'DRAFT' }, 'LOCKED', finance).ok).toBe(true);
+    expect(checkTransition({ status: 'DRAFT' }, 'LOCKED', admin).ok).toBe(true);
   });
 
   it('locked runs are immutable', () => {
-    for (const to of ['DRAFT', 'SUBMITTED', 'APPROVED', 'LOCKED'] as const) {
-      expect(checkTransition({ status: 'LOCKED', submittedById: 'x' }, to, admin)).toMatchObject({ ok: false, status: 409 });
+    for (const to of ['DRAFT', 'LOCKED'] as const) {
+      expect(checkTransition({ status: 'LOCKED' }, to, admin)).toMatchObject({ ok: false, status: 409 });
     }
   });
 
-  it('no skipping steps', () => {
-    expect(checkTransition({ status: 'DRAFT', submittedById: null }, 'APPROVED', admin)).toMatchObject({ ok: false, status: 409 });
-    expect(checkTransition({ status: 'DRAFT', submittedById: null }, 'LOCKED', admin)).toMatchObject({ ok: false, status: 409 });
-    expect(checkTransition({ status: 'APPROVED', submittedById: 'x' }, 'DRAFT', admin)).toMatchObject({ ok: false, status: 409 });
-  });
-
-  it('role checks', () => {
-    expect(checkTransition({ status: 'DRAFT', submittedById: null }, 'SUBMITTED', as)).toMatchObject({ ok: false, status: 403 });
-    expect(checkTransition({ status: 'SUBMITTED', submittedById: 'x' }, 'APPROVED', finance)).toMatchObject({ ok: false, status: 403 });
-  });
-
-  it('segregation of duties: submitter cannot approve', () => {
-    expect(checkTransition({ status: 'SUBMITTED', submittedById: admin.id }, 'APPROVED', admin)).toMatchObject({ ok: false, status: 403 });
-  });
-
-  it('submitted can be returned to draft', () => {
-    expect(checkTransition({ status: 'SUBMITTED', submittedById: finance.id }, 'DRAFT', vp).ok).toBe(true);
+  it('role checks: only Finance/Admin can lock', () => {
+    expect(checkTransition({ status: 'DRAFT' }, 'LOCKED', as)).toMatchObject({ ok: false, status: 403 });
+    expect(checkTransition({ status: 'DRAFT' }, 'LOCKED', vp)).toMatchObject({ ok: false, status: 403 });
   });
 
   it('lists allowed transitions for the UI', () => {
-    expect(allowedTransitions({ status: 'SUBMITTED', submittedById: finance.id }, vp).map((t) => t.to)).toEqual(['APPROVED', 'DRAFT']);
-    expect(allowedTransitions({ status: 'DRAFT', submittedById: null }, as)).toEqual([]);
+    expect(allowedTransitions({ status: 'DRAFT' }, finance).map((t) => t.to)).toEqual(['LOCKED']);
+    expect(allowedTransitions({ status: 'DRAFT' }, as)).toEqual([]);
+    expect(allowedTransitions({ status: 'LOCKED' }, finance)).toEqual([]);
   });
 
-  it('payee scoping', () => {
+  it('payee scoping: SSD and VP lost their reviewer status along with approval', () => {
     expect(isPayeeScoped(['AS'])).toBe(true);
     expect(isPayeeScoped(['SM'])).toBe(true);
-    expect(isPayeeScoped(['VP'])).toBe(false);
+    expect(isPayeeScoped(['VP'])).toBe(true);
+    expect(isPayeeScoped(['SSD'])).toBe(true);
     expect(isPayeeScoped(['FINANCE'])).toBe(false);
+    expect(isPayeeScoped(['ADMIN'])).toBe(false);
   });
 });

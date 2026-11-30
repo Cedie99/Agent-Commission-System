@@ -33,8 +33,6 @@ const STATUS_TONES: Record<string, 'default' | 'primary' | 'success' | 'warning'
   COMPUTING: 'primary',
   FAILED: 'danger',
   DRAFT: 'default',
-  SUBMITTED: 'warning',
-  APPROVED: 'primary',
   LOCKED: 'success',
   UPLOADED: 'outline',
   VALIDATING: 'primary',

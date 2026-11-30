@@ -22,10 +22,7 @@ export const PERMISSIONS = {
   'rates:write': ['ADMIN', 'FINANCE'],
   'runs:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
   'runs:create': ['ADMIN', 'FINANCE'],
-  'runs:submit': ['ADMIN', 'FINANCE'],
-  'runs:approve': ['ADMIN', 'SSD', 'VP'],
   'runs:lock': ['ADMIN', 'FINANCE'],
-  'runs:return': ['ADMIN', 'FINANCE', 'SSD', 'VP'],
   'exceptions:read': ['ADMIN', 'FINANCE', 'SSD', 'SUPPORT'],
   'exceptions:resolve': ['ADMIN', 'FINANCE'],
   'statements:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
@@ -50,12 +47,13 @@ export function canSeeConfidential(roles: readonly RoleCode[]): boolean {
 }
 
 /**
- * Payee-scoped users (AS, SS, RSR, …) only see their own lines in APPROVED/LOCKED runs.
- * Anyone who can create or approve runs (Finance, SSD, VP, Admin) is not scoped.
+ * Payee-scoped users (AS, SS, RSR, …) only see their own lines, and only in LOCKED runs —
+ * there's no approval step, so a run isn't visible to anyone but its creator until it's final.
+ * Anyone who can create/lock runs (Finance, Admin) is not scoped.
  * TODO: SM/NSM team scoping via Person.managerId once statements are built.
  */
 export function isPayeeScoped(roles: readonly RoleCode[]): boolean {
-  return !hasPermission(roles, 'runs:create') && !hasPermission(roles, 'runs:approve');
+  return !hasPermission(roles, 'runs:create');
 }
 
 /** The run that pays a commission-earning role: Account Specialists weekly, every other Sales and RSR role monthly. */

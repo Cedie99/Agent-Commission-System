@@ -92,7 +92,8 @@ export interface InvoiceLineInput {
   productId: string;
   channel: Channel | string;
   accountType: AccountType;
-  statedTermDays: number;
+  /** null = the import didn't provide a stated payment term → UNMAPPED_STATED_TERM. */
+  statedTermDays: number | null;
   liters: Decimal;
   qty: Decimal;
   unitPrice: Decimal;

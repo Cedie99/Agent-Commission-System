@@ -3,12 +3,13 @@ import type { RoleCode, RunStatus, RunType } from '../enums';
 import type { CommissionTeam } from '../roles';
 import { zYearMonth } from '../zod';
 
-/** GET /my-commission?month=YYYY-MM. Without a month the API picks the latest month with an approved week. */
+/** GET /my-commission?month=YYYY-MM. Without a month the API picks the latest month with a locked week. */
 export const MyCommissionQuery = z.object({ month: zYearMonth.optional() });
 export type MyCommissionQuery = z.infer<typeof MyCommissionQuery>;
 
 /**
- * The signed-in agent's own commission for one month, from APPROVED and LOCKED runs only.
+ * The signed-in agent's own commission for one month, from LOCKED runs only — there's no
+ * approval step, so a run is either still being worked on (not visible here) or final.
  * Agent-facing: never add confidential fields here (grace, actual days, internal notes). Money is a string.
  */
 export interface MyCommissionView {
@@ -23,19 +24,17 @@ export interface MyCommissionView {
     managerCode: string | null;
   };
   totals: MyCommissionTotals;
-  /** The month's Mon–Sun weeks, filled with the approved or locked run that covers each one. */
+  /** The month's Mon–Sun weeks, filled with the locked run that covers each one. */
   weeks: MyWeekView[];
-  /** The latest approved or locked run in the month with lines of mine (else the latest run), for the lines table. */
+  /** The latest locked run in the month with lines of mine (else the latest run), for the lines table. */
   latestRunId: string | null;
   waitingForPayment: { count: number; items: WaitingInvoiceView[] };
-  /** My lines held as exceptions in the month's approved or locked runs. */
+  /** My lines held as exceptions in the month's locked runs. */
   heldForReview: number;
 }
 
 export interface MyCommissionTotals {
-  /** Everything approved or locked in the month. */
-  approved: string;
-  /** The part of `approved` that is locked (final). */
+  /** Everything locked (final) in the month. */
   locked: string;
   volume: string;
   price: string;
@@ -43,14 +42,13 @@ export interface MyCommissionTotals {
   liters: string;
   /** Lines that earned price commission (sold above SRP). */
   priceLineCount: number;
-  approvedWeeks: number;
   lockedWeeks: number;
 }
 
 export interface MyWeekView {
   periodStart: string;
   periodEnd: string;
-  /** null when no approved or locked run covers the week. */
+  /** null when no locked run covers the week. */
   runId: string | null;
   runType: RunType | null;
   status: RunStatus | null;

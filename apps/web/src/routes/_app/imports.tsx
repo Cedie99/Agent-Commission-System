@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Download, Upload } from 'lucide-react';
+import { Download, Trash2, Upload, User } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import type { ImportBatchView, ImportRowError, ImportType } from '@ocs/shared';
 import { Peso, Qty, StatusBadge } from '@/components/app/format';
@@ -27,20 +27,32 @@ interface StagedRow {
   errors: ImportRowError[];
   isDuplicate: boolean;
 }
+interface PersonSummary {
+  id: string;
+  code: string;
+  fullName: string;
+  role: string;
+  lineCount: number;
+  qty: string;
+  liters: string;
+  amount: string;
+}
 
 const BUSY = ['UPLOADED', 'VALIDATING'];
+
+const TYPE: ImportType = 'COLLECTIONS';
 
 function ImportsPage() {
   const qc = useQueryClient();
   const canWrite = can('imports:write');
-  const [type, setType] = useState<ImportType>('SALES');
   const [mappingId, setMappingId] = useState<string>('');
   const fileRef = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'errors' | 'duplicates' | 'valid'>('all');
   const [page, setPage] = useState(1);
+  const [personId, setPersonId] = useState<string>('');
 
-  const mappings = useQuery({ queryKey: ['mappings', type], queryFn: () => api<Mapping[]>(`/settings/import-mappings?type=${type}`) });
+  const mappings = useQuery({ queryKey: ['mappings', TYPE], queryFn: () => api<Mapping[]>(`/settings/import-mappings?type=${TYPE}`) });
   const history = useQuery({
     queryKey: ['imports'],
     queryFn: () => api<ImportBatchView[]>('/imports'),
@@ -54,17 +66,23 @@ function ImportsPage() {
   });
   const ready = batch.data && !BUSY.includes(batch.data.status);
   const rows = useQuery({
-    queryKey: ['import-rows', selected, filter, page, batch.data?.status],
-    queryFn: () => api<Paged<StagedRow>>(`/imports/${selected}/rows?filter=${filter}&page=${page}&pageSize=200`),
+    queryKey: ['import-rows', selected, filter, page, personId, batch.data?.status],
+    queryFn: () => api<Paged<StagedRow>>(`/imports/${selected}/rows?filter=${filter}&page=${page}&pageSize=200${personId ? `&personId=${personId}` : ''}`),
     enabled: !!selected && !!ready,
   });
+  const people = useQuery({
+    queryKey: ['import-people', selected, batch.data?.status],
+    queryFn: () => api<PersonSummary[]>(`/imports/${selected}/people`),
+    enabled: !!selected && !!ready,
+  });
+  const selectedPerson = people.data?.find((p) => p.id === personId);
 
   const upload = useMutation({
     mutationFn: async () => {
       const file = fileRef.current?.files?.[0];
       if (!file) throw new Error('Choose a file first');
       const fd = new FormData();
-      fd.append('type', type);
+      fd.append('type', TYPE);
       if (mappingId) fd.append('mappingId', mappingId);
       fd.append('file', file);
       return api<ImportBatchView>('/imports', { method: 'POST', body: fd });
@@ -73,6 +91,7 @@ function ImportsPage() {
       setSelected(b.id);
       setFilter('all');
       setPage(1);
+      setPersonId('');
       if (fileRef.current) fileRef.current.value = '';
       void qc.invalidateQueries({ queryKey: ['imports'] });
     },
@@ -84,9 +103,16 @@ function ImportsPage() {
       void qc.invalidateQueries({ queryKey: ['import', selected] });
     },
   });
+  const deleteBatch = useMutation({
+    mutationFn: () => api(`/imports/${selected}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      setSelected(null);
+      void qc.invalidateQueries({ queryKey: ['imports'] });
+    },
+  });
 
   const b = batch.data;
-  const fieldsShown = b?.type === 'COLLECTIONS' ? COLLECTION_COLS : SALES_COLS;
+  const fieldsShown = b?.type === 'SALES' ? LEGACY_SALES_COLS : COLLECTION_IMPORT_COLS;
   const rowColumns = useMemo<ColumnDef<StagedRow>[]>(
     () => [
       { header: 'Row', accessorKey: 'rowNo', meta: { numeric: true } },
@@ -140,25 +166,13 @@ function ImportsPage() {
 
   return (
     <>
-      <PageHeader title="Imports" description="Upload ERIC6 sales and collections exports (.xlsx / .csv). Rows are validated, previewed, then committed." />
+      <PageHeader title="Imports" description="Upload the ERIC6 deposit collection export (.xlsx / .csv) — sales lines and collections are both created from the same file. Rows are validated, previewed, then committed." />
       <div className="grid gap-3 lg:grid-cols-[340px_1fr]">
         <Card>
           <CardHeader>
             <CardTitle>Upload</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <Field label="Report type">
-              <Select
-                value={type}
-                onChange={(e) => {
-                  setType(e.target.value as ImportType);
-                  setMappingId('');
-                }}
-              >
-                <option value="SALES">Sales (invoice lines)</option>
-                <option value="COLLECTIONS">Collections (OR / checks)</option>
-              </Select>
-            </Field>
             <Field label="Column mapping" hint="Config-driven. Edit mappings in Settings when the real ERIC6 headers are known.">
               <Select value={mappingId} onChange={(e) => setMappingId(e.target.value)}>
                 <option value="">Default</option>
@@ -200,6 +214,23 @@ function ImportsPage() {
                     </Button>
                   </>
                 )}
+                {canWrite && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="text-destructive"
+                    onClick={() =>
+                      confirm(
+                        b.status === 'COMMITTED'
+                          ? `Delete this COMMITTED import (${b.fileName})? This permanently removes the ${b.validCount} sales/collections row(s) it created, and the lines of any compute run (including locked ones) that used them. This cannot be undone.`
+                          : `Delete this import (${b.fileName})? This removes it and its rows permanently.`,
+                      ) && deleteBatch.mutate()
+                    }
+                    disabled={deleteBatch.isPending}
+                  >
+                    <Trash2 /> Delete
+                  </Button>
+                )}
               </div>
             )}
           </CardHeader>
@@ -236,6 +267,45 @@ function ImportsPage() {
                     ))}
                   </div>
                 </div>
+                {(people.data?.length ?? 0) > 0 && (
+                  <div className="mb-2 flex flex-wrap items-center gap-3 rounded-md border border-border bg-muted/30 p-2 text-xs">
+                    <Field label="Report for" className="w-64">
+                      <Select
+                        value={personId}
+                        onChange={(e) => {
+                          setPersonId(e.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        <option value="">All salespeople (AS / SS / SM)</option>
+                        {people.data?.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.fullName} ({p.role}) — {p.lineCount} line{p.lineCount === 1 ? '' : 's'}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                    {selectedPerson && (
+                      <div className="flex items-center gap-4">
+                        <span className="flex items-center gap-1 font-medium text-foreground">
+                          <User className="size-3.5" /> {selectedPerson.fullName}
+                        </span>
+                        <span>
+                          <b>{selectedPerson.lineCount}</b> line{selectedPerson.lineCount === 1 ? '' : 's'}
+                        </span>
+                        <span>
+                          <b>{selectedPerson.qty}</b> qty
+                        </span>
+                        <span>
+                          <b>{selectedPerson.liters}</b> L
+                        </span>
+                        <span>
+                          <Peso value={selectedPerson.amount} />
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {b.errors.length > 0 && (
                   <Alert tone={b.status === 'FAILED' ? 'danger' : 'warning'} className="mb-2">
                     {b.errors.map((e, i) => (
@@ -244,6 +314,7 @@ function ImportsPage() {
                   </Alert>
                 )}
                 {action.error && <Alert className="mb-2">{action.error.message}</Alert>}
+                {deleteBatch.error && <Alert className="mb-2">{deleteBatch.error.message}</Alert>}
                 <DataTable columns={rowColumns} data={rows.data?.items ?? []} loading={rows.isLoading} maxHeight="420px" rowClassName={(r) => (r.errors.length ? 'bg-red-50/50' : undefined)} />
                 {rows.data && <Pager page={page} pageSize={rows.data.pageSize} total={rows.data.total} onPage={setPage} />}
               </>
@@ -261,6 +332,7 @@ function ImportsPage() {
           setSelected(r.id);
           setFilter('all');
           setPage(1);
+          setPersonId('');
         }}
         rowClassName={(r) => (r.id === selected ? 'bg-accent' : undefined)}
         maxHeight="320px"
@@ -271,7 +343,8 @@ function ImportsPage() {
 
 const p = (k: string) => (r: StagedRow) => (r.parsed?.[k] ?? r.raw[k] ?? null) as string | null;
 
-const SALES_COLS: ColumnDef<StagedRow>[] = [
+/** Historical SALES-type batches (retired — no new uploads create these). */
+const LEGACY_SALES_COLS: ColumnDef<StagedRow>[] = [
   { header: 'Invoice', id: 'inv', accessorFn: p('invoiceNo') },
   { header: 'Line', id: 'line', accessorFn: p('lineNo'), meta: { numeric: true } },
   { header: 'Date', id: 'date', accessorFn: p('invoiceDate'), cell: ({ getValue }) => fmtDate(getValue<string>()) },
@@ -285,13 +358,21 @@ const SALES_COLS: ColumnDef<StagedRow>[] = [
   { header: 'SRP', id: 'srp', accessorFn: p('pricelistPrice'), cell: ({ getValue }) => <Peso value={valueOrNull(getValue())} />, meta: { numeric: true } },
 ];
 
-const COLLECTION_COLS: ColumnDef<StagedRow>[] = [
+const COLLECTION_IMPORT_COLS: ColumnDef<StagedRow>[] = [
   { header: 'Invoice', id: 'inv', accessorFn: p('invoiceNo') },
-  { header: 'OR / CR', id: 'ref', accessorFn: p('reference') },
-  { header: 'Check', id: 'chk', accessorFn: p('checkNo') },
-  { header: 'Amount', id: 'amt', accessorFn: p('amount'), cell: ({ getValue }) => <Peso value={valueOrNull(getValue())} />, meta: { numeric: true } },
-  { header: 'Cleared', id: 'clr', accessorFn: p('clearedDate'), cell: ({ getValue }) => fmtDate(getValue<string>()) },
-  { header: 'Status', id: 'cst', accessorFn: p('status') },
+  { header: 'Line', id: 'line', accessorFn: p('lineNo'), meta: { numeric: true } },
+  { header: 'Date', id: 'date', accessorFn: p('invoiceDate'), cell: ({ getValue }) => fmtDate(getValue<string>()) },
+  { header: 'Customer', id: 'cust', accessorFn: p('customerCode') },
+  { header: 'Item', id: 'item', accessorFn: p('productCode') },
+  { header: 'Ch', id: 'ch', accessorFn: p('channel') },
+  { header: 'Terms', id: 'terms', accessorFn: p('statedTermDays'), meta: { numeric: true } },
+  { header: 'Qty', id: 'qty', accessorFn: p('qty'), cell: ({ getValue }) => <Qty value={valueOrNull(getValue())} />, meta: { numeric: true } },
+  { header: 'Liters', id: 'liters', accessorFn: p('liters'), cell: ({ getValue }) => <Qty value={valueOrNull(getValue())} />, meta: { numeric: true } },
+  { header: 'Unit price', id: 'price', accessorFn: p('unitPrice'), cell: ({ getValue }) => <Peso value={valueOrNull(getValue())} />, meta: { numeric: true } },
+  { header: 'SRP', id: 'srp', accessorFn: p('pricelistPrice'), cell: ({ getValue }) => <Peso value={valueOrNull(getValue())} />, meta: { numeric: true } },
+  { header: 'AS / SS / SM', id: 'salesman', accessorFn: p('salesman') },
+  { header: 'OR / CR No', id: 'ref', accessorFn: p('reference') },
+  { header: 'OR / CR Date', id: 'colldate', accessorFn: p('collectionDate'), cell: ({ getValue }) => fmtDate(getValue<string>()) },
 ];
 
 /** Only decimal strings reach the money formatter; raw invalid cells are shown as text. */

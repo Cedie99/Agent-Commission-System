@@ -35,20 +35,11 @@ export function MyCommissionDashboard() {
   const p = v.person;
   const t = v.totals;
   const runWeeks = v.weeks.filter((w) => w.runId !== null);
-  const unlocked = runWeeks.filter((w) => w.status !== 'LOCKED');
   const selected = runWeeks.find((w) => w.runId === pickedRunId) ?? runWeeks.find((w) => w.runId === v.latestRunId) ?? null;
   const months = [...new Set([v.month, ...recentMonths(12)])].sort().reverse();
   const monthName = monthLabel(v.month, false);
 
-  const approvedSub = runWeeks.length === 0 ? 'no approved weeks yet' : `${plural(runWeeks.length, 'week')} · ${fmtRange(runWeeks[0]!.periodStart, runWeeks[runWeeks.length - 1]!.periodEnd)}`;
-  const lockedSub =
-    runWeeks.length === 0
-      ? 'nothing locked yet'
-      : unlocked.length === 0
-        ? `all ${plural(runWeeks.length, 'week')} locked`
-        : unlocked.length === 1
-          ? `${fmtRange(unlocked[0]!.periodStart, unlocked[0]!.periodEnd)} is approved, not locked yet`
-          : `${unlocked.length} weeks are approved, not locked yet`;
+  const lockedSub = runWeeks.length === 0 ? 'nothing locked yet' : `${plural(runWeeks.length, 'week')} · ${fmtRange(runWeeks[0]!.periodStart, runWeeks[runWeeks.length - 1]!.periodEnd)}`;
 
   const header = (
     <PageHeader
@@ -85,7 +76,7 @@ export function MyCommissionDashboard() {
       <>
         {header}
         <Alert tone="info">
-          The system doesn't calculate {p.roleName} incentives yet. Once Finance sets the rules and approves a month, your commission will appear here.
+          The system doesn't calculate {p.roleName} incentives yet. Once Finance sets the rules and locks a month, your commission will appear here.
         </Alert>
       </>
     );
@@ -97,14 +88,14 @@ export function MyCommissionDashboard() {
 
       <Card className="mb-3 flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
         <Info className="size-3.5 shrink-0 text-ring" />
-        Amounts appear once Finance approves a week, and become final when the week is locked.
+        Amounts appear once Finance finalizes (locks) a week — there's no separate approval step.
       </Card>
 
       <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatTile label={`Approved in ${monthName}`} value={formatPHP(t.approved)} sub={approvedSub} tone="primary" />
-        <StatTile label="Final (locked)" value={formatPHP(t.locked)} sub={lockedSub} />
+        <StatTile label={`Commission in ${monthName}`} value={formatPHP(t.locked)} sub={lockedSub} tone="primary" />
         <StatTile label="Volume commission" value={formatPHP(t.volume)} sub={`${plural(t.lineCount, 'line')} · ${formatDecimal(t.liters)} L`} />
         <StatTile label="Price commission" value={formatPHP(t.price)} sub={t.priceLineCount > 0 ? `${plural(t.priceLineCount, 'line')} sold above SRP` : 'no lines sold above SRP'} />
+        <StatTile label="Held for review" value={String(v.heldForReview)} sub={v.heldForReview > 0 ? 'lines held at ₱0 until fixed' : 'nothing held'} />
       </div>
 
       <div className="mb-3 grid gap-3 lg:grid-cols-[3fr_2fr]">
@@ -115,7 +106,7 @@ export function MyCommissionDashboard() {
       {selected ? (
         <WeekLines key={selected.runId} week={selected} />
       ) : (
-        <Card className="px-3 py-6 text-center text-[13px] text-muted-foreground">No approved weeks in {monthLabel(v.month)} yet.</Card>
+        <Card className="px-3 py-6 text-center text-[13px] text-muted-foreground">No locked weeks in {monthLabel(v.month)} yet.</Card>
       )}
     </>
   );
@@ -152,10 +143,10 @@ function WeekBar({ week: w, max, today, selected, onSelect }: { week: MyWeekView
   const total = D(w.total);
   const label = fmtRange(w.periodStart, w.periodEnd);
   if (w.runId === null) {
-    const state = today < w.periodStart ? 'upcoming' : today <= w.periodEnd ? 'this week' : 'nothing approved';
+    const state = today < w.periodStart ? 'upcoming' : today <= w.periodEnd ? 'this week' : 'not run yet';
     return (
       <div className="flex flex-col items-center gap-1.5">
-        <div className={cn('h-[150px] w-full border-b', state === 'nothing approved' ? 'border-input' : 'border-dashed border-muted-foreground/40')} />
+        <div className={cn('h-[150px] w-full border-b', state === 'not run yet' ? 'border-input' : 'border-dashed border-muted-foreground/40')} />
         <div className={cn('text-center text-[11px] font-medium', state === 'upcoming' && 'text-muted-foreground')}>{label}</div>
         <div className="text-center text-[11px] text-muted-foreground">{state}</div>
       </div>
@@ -183,7 +174,7 @@ function WeekBar({ week: w, max, today, selected, onSelect }: { week: MyWeekView
         )}
       </div>
       <div className="text-center text-[11px] font-medium">{label}</div>
-      <StatusBadge status={w.status ?? 'APPROVED'} />
+      <StatusBadge status={w.status ?? 'LOCKED'} />
     </button>
   );
 }
@@ -255,7 +246,7 @@ function WeekLines({ week }: { week: MyWeekView }) {
           <CardTitle>
             {fmtRange(week.periodStart, week.periodEnd, true)} · {runTypeLabel(week.runType)}
           </CardTitle>
-          <StatusBadge status={week.status ?? 'APPROVED'} />
+          <StatusBadge status={week.status ?? 'LOCKED'} />
         </div>
         <Link to="/runs/$runId" params={{ runId }} className="text-xs text-primary hover:underline">
           Open the week

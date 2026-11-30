@@ -1,13 +1,13 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Check, Plus } from 'lucide-react';
+import { Check, Plus, Upload } from 'lucide-react';
 import { useState } from 'react';
-import { formatDecimal, PRODUCT_CATEGORIES } from '@ocs/shared';
+import { formatDecimal, PRODUCT_CATEGORIES, type BulkUpdateProductLitersResult } from '@ocs/shared';
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { Alert, Field, Input, PageHeader, Select } from '@/components/ui/primitives';
+import { Alert, Field, Input, PageHeader, Select, Textarea } from '@/components/ui/primitives';
 import { api, type Paged } from '@/lib/api';
 import { can } from '@/lib/auth';
 
@@ -29,6 +29,8 @@ function ProductsPage() {
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState<{ id: string | null; form: Form } | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState('');
   const params = new URLSearchParams({ page: String(page), pageSize: '100', ...(q && { q }) });
   const list = useQuery({ queryKey: ['products', params.toString()], queryFn: () => api<Paged<Product>>(`/products?${params}`), placeholderData: keepPreviousData });
 
@@ -38,6 +40,17 @@ function ProductsPage() {
       setEditing(null);
       void qc.invalidateQueries({ queryKey: ['products'] });
     },
+  });
+
+  const bulkRows = bulkText
+    .split('\n')
+    .map((line) => line.split(/[,\t]/).map((c) => c.trim()))
+    .filter((cols) => cols.some((c) => c))
+    .map(([eric6Code, litersPerUnit]) => ({ eric6Code: eric6Code ?? '', litersPerUnit: litersPerUnit ?? '' }));
+
+  const bulkUpdate = useMutation({
+    mutationFn: () => api<BulkUpdateProductLitersResult>('/products/bulk-liters', { method: 'POST', json: { rows: bulkRows } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['products'] }),
   });
 
   const cols: ColumnDef<Product>[] = [
@@ -58,9 +71,14 @@ function ProductsPage() {
         description="Product master from ERIC6. Liters per unit turns quantities into liters; list prices (SRP) are in Rates & Pricelists."
         actions={
           can('customers:write') && (
-            <Button onClick={() => (save.reset(), setEditing({ id: null, form: EMPTY }))}>
-              <Plus /> New product
-            </Button>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => (bulkUpdate.reset(), setBulkText(''), setBulkOpen(true))}>
+                <Upload /> Bulk update liters
+              </Button>
+              <Button onClick={() => (save.reset(), setEditing({ id: null, form: EMPTY }))}>
+                <Plus /> New product
+              </Button>
+            </div>
           )
         }
       />
@@ -109,6 +127,40 @@ function ProductsPage() {
               </div>
             </div>
           )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bulkOpen} onOpenChange={setBulkOpen}>
+        <DialogContent title="Bulk update liters per unit">
+          <div className="grid gap-3">
+            <Field label="Paste rows" hint="One per line: ERIC6 code, liters per unit — comma or tab separated. Pasting two columns straight from Excel works.">
+              <Textarea rows={10} className="font-mono" value={bulkText} onChange={(e) => setBulkText(e.target.value)} placeholder={'FP0621,1\nFC0264,200'} />
+            </Field>
+            <div className="text-[13px] text-muted-foreground">{bulkRows.length} row(s) parsed.</div>
+            {bulkUpdate.error && <Alert>{bulkUpdate.error.message}</Alert>}
+            {bulkUpdate.data && (
+              <Alert tone={bulkUpdate.data.errors.length ? 'warning' : 'info'}>
+                Updated {bulkUpdate.data.updatedCount}, unchanged {bulkUpdate.data.unchangedCount}
+                {bulkUpdate.data.errors.length > 0 && (
+                  <ul className="mt-1 list-disc pl-4">
+                    {bulkUpdate.data.errors.map((e) => (
+                      <li key={e.eric6Code}>
+                        {e.eric6Code}: {e.message}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Alert>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setBulkOpen(false)}>
+                Close
+              </Button>
+              <Button onClick={() => bulkUpdate.mutate()} disabled={bulkUpdate.isPending || bulkRows.length === 0}>
+                Apply
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </>

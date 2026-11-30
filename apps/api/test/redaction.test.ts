@@ -4,7 +4,7 @@ import { redactForRoles } from '../src/common/redaction';
 
 const runDetail = {
   id: 'run-1',
-  status: 'APPROVED',
+  status: 'LOCKED',
   rulesetSnapshot: { config: { graceDays: 12, buckets: [] } },
   totals: { grandTotal: '3500.00' },
 };

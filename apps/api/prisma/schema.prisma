@@ -38,6 +38,7 @@ enum Channel {
   DL
   DR
   TB
+  PL
   RM
 }
 
@@ -106,8 +107,6 @@ enum RunStatus {
   COMPUTING
   FAILED
   DRAFT
-  SUBMITTED
-  APPROVED
   LOCKED
 }
 
@@ -164,6 +163,9 @@ model Person {
   id         String       @id @default(uuid()) @db.Uuid
   code       String       @unique
   fullName   String
+  /// Alternate names this person is known by in ERP exports (e.g. "M. Santos" for "Maria Santos"),
+  /// matched case-insensitively alongside fullName when resolving the raw report's Salesman column.
+  aliases    String[]     @default([])
   role       RoleCode
   managerId  String?      @db.Uuid
   manager    Person?      @relation("ReportingLine", fields: [managerId], references: [id])
@@ -363,7 +365,7 @@ model ImportRow {
 model SalesInvoiceLine {
   id                       String      @id @default(uuid()) @db.Uuid
   batchId                  String      @db.Uuid
-  batch                    ImportBatch @relation(fields: [batchId], references: [id])
+  batch                    ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
   invoiceNo                String
   lineNo                   Int
   invoiceDate              DateTime    @db.Date
@@ -373,7 +375,7 @@ model SalesInvoiceLine {
   product                  Product     @relation(fields: [productId], references: [id])
   channel                  Channel
   accountType              AccountType
-  statedTermDays           Int
+  statedTermDays           Int?
   qty                      Decimal     @db.Decimal(18, 4)
   liters                   Decimal     @db.Decimal(18, 4)
   unitPrice                Decimal     @db.Decimal(18, 4)
@@ -395,7 +397,7 @@ model SalesInvoiceLine {
 model Collection {
   id          String           @id @default(uuid()) @db.Uuid
   batchId     String           @db.Uuid
-  batch       ImportBatch      @relation(fields: [batchId], references: [id])
+  batch       ImportBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
   invoiceNo   String
   reference   String
   checkNo     String           @default("") /// "" for cash, so the unique key works
@@ -427,10 +429,6 @@ model ComputeRun {
   notes           String?
   createdById     String     @db.Uuid
   createdAt       DateTime   @default(now())
-  submittedById   String?    @db.Uuid
-  submittedAt     DateTime?
-  approvedById    String?    @db.Uuid
-  approvedAt      DateTime?
   lockedById      String?    @db.Uuid
   lockedAt        DateTime?
   updatedAt       DateTime   @updatedAt
@@ -447,7 +445,7 @@ model ComputeResultLine {
   runId              String           @db.Uuid
   run                ComputeRun       @relation(fields: [runId], references: [id], onDelete: Cascade)
   salesInvoiceLineId String           @db.Uuid
-  salesInvoiceLine   SalesInvoiceLine @relation(fields: [salesInvoiceLineId], references: [id])
+  salesInvoiceLine   SalesInvoiceLine @relation(fields: [salesInvoiceLineId], references: [id], onDelete: Cascade)
   invoiceNo          String
   lineNo             Int
   status             ResultStatus

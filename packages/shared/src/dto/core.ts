@@ -71,6 +71,20 @@ export const ProductDto = z.object({
   active: z.boolean().default(true),
 });
 
+export const BulkUpdateProductLitersDto = z.object({
+  rows: z
+    .array(z.object({ eric6Code: z.string().trim().min(1), litersPerUnit: zDecimalNonNeg }))
+    .min(1)
+    .max(5000),
+});
+export type BulkUpdateProductLitersDto = z.infer<typeof BulkUpdateProductLitersDto>;
+
+export interface BulkUpdateProductLitersResult {
+  updatedCount: number;
+  unchangedCount: number;
+  errors: { eric6Code: string; message: string }[];
+}
+
 // ---------- rates ----------
 export const RateEntryDto = z.object({
   channel: z.enum(CHANNELS).nullable(),
