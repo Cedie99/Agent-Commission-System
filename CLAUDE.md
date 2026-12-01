@@ -76,6 +76,15 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - Calendar dates are `'YYYY-MM-DD'` strings in the engine and on the wire, and `@db.Date` in the DB. Don't do timezone math.
 - After changing `packages/shared` or `packages/engine`, rebuild (`pnpm build:packages`), or keep `pnpm dev` running (tsup watch). The API consumes `dist/`.
 - Long work (import validation, run computation) runs in pg-boss jobs (`apps/api/src/jobs`). The UI polls status.
+- Imports: SALES and COLLECTIONS (Imports page) and PRICELIST (Price List Items page: the ERIC6 "Price List Item" .xlsm
+  export, two header rows, ~46,000 rows). Both pages share the preview and history in `components/app/import-review.tsx`.
+  Workbooks are streamed (`readWorkbookRows` in `imports/parse.ts`), falling back to ExcelJS's in-memory reader when a
+  file can't be streamed. Price list rows go to `ErpPriceListItem` with ERIC6's 5 decimal places (`Decimal(18,5)`, the
+  one exception to 4 dp). They are reference data only: the SRP still comes from `Pricelist` (open questions #20–#24).
+  Re-imports (`planPriceListRows`): an item already saved with a new effective date is UPDATED and added as a new
+  version (earlier versions are never overwritten); the same date with different values is UPDATED and replaces that
+  row; identical rows are skipped; items not saved yet are NEW.
+  Never commit a real ERIC6 export: they hold customer price lists and staff names.
 - When adding an engine rule: add tests first (including grace/edge cases), keep explanations agent-safe, and bump `ENGINE_VERSION`.
 
 ## Not built yet (stubs/placeholders)

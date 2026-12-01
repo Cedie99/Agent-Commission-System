@@ -1,5 +1,5 @@
 /**
- * Generates /samples/{sales,collections}-template.{xlsx,csv}.
+ * Generates /samples/{sales,collections,pricelist}-template.{xlsx,csv}.
  * Codes match the dev seed. Designed for an AS_WEEKLY run of Mon 2026-10-05 .. Sun 2026-10-11.
  *
  *   pnpm samples
@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 
 const OUT = resolve(__dirname, '../../../samples');
 
-type Cell = string | number | Date | null;
+type Cell = string | number | boolean | Date | null;
 const d = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
 const SALES_HEADERS = ['Invoice No', 'Line No', 'Invoice Date', 'Customer Code', 'Item Code', 'Qty', 'Unit Price', 'Terms', 'Approved Std Discount'];
@@ -62,28 +62,43 @@ const COLLECTIONS: Cell[][] = [
   ['SI-1012', 'OR-5014', 'CHK-1008', 10000, d('2026-10-01'), null, 'BOUNCED'],
 ];
 
-async function writeXlsx(file: string, sheet: string, headers: string[], rows: Cell[][]) {
+// ERIC6 "Price List Item" layout: row 1 = field IDs, row 2 = labels (the default PRICELIST mapping reads row 2).
+// Invented price lists; item codes match the dev seed. LUB-0001 has a price history (two effective dates).
+const PRICELIST_IDS = ['PriceListId', 'ItemId', 'ItemDescription', 'EffectiveFrom', 'UmId', 'UnitPrice', 'Discount1', 'Discount2', 'Discount3', 'PriceBreak', 'Remarks'];
+const PRICELIST_HEADERS = ['Price List Description', 'Item Number', 'Item Description', 'Effective From', 'U/M', 'Unit Price', 'Discount 1', 'Discount 2', 'Discount 3', 'Price Break', 'Remarks'];
+const PRICELIST: Cell[][] = [
+  ['SAMPLE SRP', 'LUB-0001', 'Engine Oil SAE 40 1L', d('2026-01-01'), 'BOTTLE', 240, 0, 0, 0, false, null],
+  ['SAMPLE SRP', 'LUB-0001', 'Engine Oil SAE 40 1L', d('2026-09-01'), 'BOTTLE', 250, 0, 0, 0, false, null],
+  ['SAMPLE SRP', 'LUB-0004', 'Engine Oil SAE 40 4L', d('2026-01-01'), 'BOTTLE', 850, 0, 0, 0, false, null],
+  ['SAMPLE SRP', 'LUB-0018', 'Hydraulic Oil AW68 18L Pail', d('2026-01-01'), 'PAIL', 1950, 0, 0, 0, false, null],
+  ['SAMPLE SRP', 'LUB-0200', 'Gear Oil 85W-140 200L Drum', d('2026-01-01'), 'DRUM', 24000, 0, 0, 0, false, null],
+  ['SAMPLE DEALER', 'LUB-0001', 'Engine Oil SAE 40 1L', d('2026-01-01'), 'BOTTLE', 212.5, 0, 0, 0, false, null],
+  ['SAMPLE DEALER', 'LUB-0001', 'Engine Oil SAE 40 1L', d('2026-01-01'), 'BOX', 2549.95833, 0, 0, 0, false, null],
+];
+
+async function writeXlsx(file: string, sheet: string, headers: string[], rows: Cell[][], idRow?: string[]) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(sheet);
+  if (idRow) ws.addRow(idRow);
   ws.addRow(headers).font = { bold: true };
   for (const r of rows) ws.addRow(r);
   ws.columns.forEach((c, i) => {
     c.width = Math.max(12, headers[i]!.length + 4);
     const sample = rows[0]?.[i];
     if (sample instanceof Date) c.numFmt = 'mm/dd/yyyy';
-    else if (typeof sample === 'number' && /Price|Amount/.test(headers[i]!)) c.numFmt = '#,##0.00';
+    else if (typeof sample === 'number' && /Price|Amount/.test(headers[i]!)) c.numFmt = idRow ? '#,##0.00000' : '#,##0.00';
   });
   await wb.xlsx.writeFile(join(OUT, file));
 }
 
-function writeCsv(file: string, headers: string[], rows: Cell[][]) {
+function writeCsv(file: string, headers: string[], rows: Cell[][], idRow?: string[]) {
   const fmt = (v: Cell) => {
     if (v === null) return '';
     if (v instanceof Date) return v.toISOString().slice(0, 10);
     const s = String(v);
     return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  writeFileSync(join(OUT, file), [headers, ...rows].map((r) => r.map(fmt).join(',')).join('\n') + '\n');
+  writeFileSync(join(OUT, file), [...(idRow ? [idRow] : []), headers, ...rows].map((r) => r.map(fmt).join(',')).join('\n') + '\n');
 }
 
 async function main() {
@@ -92,6 +107,8 @@ async function main() {
   await writeXlsx('collections-template.xlsx', 'Collections', COLL_HEADERS, COLLECTIONS);
   writeCsv('sales-template.csv', SALES_HEADERS, SALES);
   writeCsv('collections-template.csv', COLL_HEADERS, COLLECTIONS);
+  await writeXlsx('pricelist-template.xlsx', 'Price List Item', PRICELIST_HEADERS, PRICELIST, PRICELIST_IDS);
+  writeCsv('pricelist-template.csv', PRICELIST_HEADERS, PRICELIST, PRICELIST_IDS);
   console.log(`Samples written to ${OUT}`);
 }
 

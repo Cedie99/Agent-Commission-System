@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Injectable, Module, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { canSeeConfidential, engineSettingProblem, FIELDS_BY_TYPE, ImportMappingConfig, zIsoDate, type ImportType } from '@ocs/shared';
+import { canSeeConfidential, engineSettingProblem, FIELDS_BY_TYPE, IMPORT_TYPES, ImportMappingConfig, zIsoDate, type ImportType } from '@ocs/shared';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
@@ -11,7 +11,7 @@ import { ZodPipe } from '../common/zod.pipe';
 const SetSettingDto = z.object({ value: z.unknown(), effectiveFrom: zIsoDate, description: z.string().max(1000).optional() });
 type SetSettingDto = z.infer<typeof SetSettingDto>;
 
-const MappingDto = z.object({ importType: z.enum(['SALES', 'COLLECTIONS']), name: z.string().trim().min(1).max(200), isDefault: z.boolean().default(false), config: ImportMappingConfig });
+const MappingDto = z.object({ importType: z.enum(IMPORT_TYPES), name: z.string().trim().min(1).max(200), isDefault: z.boolean().default(false), config: ImportMappingConfig });
 type MappingDto = z.infer<typeof MappingDto>;
 
 @Injectable()

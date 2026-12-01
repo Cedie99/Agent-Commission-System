@@ -1,0 +1,9 @@
+PriceListId,ItemId,ItemDescription,EffectiveFrom,UmId,UnitPrice,Discount1,Discount2,Discount3,PriceBreak,Remarks
+Price List Description,Item Number,Item Description,Effective From,U/M,Unit Price,Discount 1,Discount 2,Discount 3,Price Break,Remarks
+SAMPLE SRP,LUB-0001,Engine Oil SAE 40 1L,2026-01-01,BOTTLE,240,0,0,0,false,
+SAMPLE SRP,LUB-0001,Engine Oil SAE 40 1L,2026-09-01,BOTTLE,250,0,0,0,false,
+SAMPLE SRP,LUB-0004,Engine Oil SAE 40 4L,2026-01-01,BOTTLE,850,0,0,0,false,
+SAMPLE SRP,LUB-0018,Hydraulic Oil AW68 18L Pail,2026-01-01,PAIL,1950,0,0,0,false,
+SAMPLE SRP,LUB-0200,Gear Oil 85W-140 200L Drum,2026-01-01,DRUM,24000,0,0,0,false,
+SAMPLE DEALER,LUB-0001,Engine Oil SAE 40 1L,2026-01-01,BOTTLE,212.5,0,0,0,false,
+SAMPLE DEALER,LUB-0001,Engine Oil SAE 40 1L,2026-01-01,BOX,2549.95833,0,0,0,false,

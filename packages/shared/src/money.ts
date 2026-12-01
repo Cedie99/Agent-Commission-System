@@ -32,16 +32,17 @@ function construct(v: DecimalInput): Decimal {
 /**
  * Convert a spreadsheet/CSV cell to Decimal. Accepts JS numbers here only because
  * ExcelJS returns them; String(n) gives the shortest round-trip representation and
- * we then round to 4 dp (the DB scale). Returns null for empty cells.
+ * we then round to `dp` decimal places (default 4, the DB scale; ERIC6 price list
+ * prices use 5). Returns null for empty cells.
  * Accepts "₱1,234.50", "1,234.50", "(1,234.50)" (negative), " 12 ".
  */
-function fromExcel(cell: unknown): Decimal | null {
+function fromExcel(cell: unknown, dp = 4): Decimal | null {
   if (cell === null || cell === undefined) return null;
   if (typeof cell === 'object' && cell !== null) {
     const o = cell as Record<string, unknown>;
-    if ('result' in o) return fromExcel(o.result); // formula cell
+    if ('result' in o) return fromExcel(o.result, dp); // formula cell
     if ('richText' in o && Array.isArray(o.richText)) {
-      return fromExcel((o.richText as { text: string }[]).map((r) => r.text).join(''));
+      return fromExcel((o.richText as { text: string }[]).map((r) => r.text).join(''), dp);
     }
     if (Decimal.isDecimal(cell)) return construct(cell as Decimal);
     throw new TypeError(`Unsupported cell value: ${JSON.stringify(cell)}`);
@@ -64,7 +65,7 @@ function fromExcel(cell: unknown): Decimal | null {
   }
   s = s.replace(/[₱,\s]/g, '').replace(/^PHP/i, '');
   if (!NUMERIC_RE.test(s)) throw new TypeError(`Not a number: "${String(cell)}"`);
-  const d = new Decimal(s).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+  const d = new Decimal(s).toDecimalPlaces(dp, Decimal.ROUND_HALF_UP);
   return negative ? d.negated() : d;
 }
 
@@ -98,6 +99,11 @@ export function formatDecimal(v: DecimalInput | null | undefined, dp = 2): strin
   const neg = d.isNegative() && !d.isZero();
   const [i, f] = d.abs().toFixed(dp).split('.');
   return `${neg ? '-' : ''}${groupThousands(i ?? '0')}${f ? `.${f}` : ''}`;
+}
+
+/** Decimal places that show a price exactly: at least 2, at most `max` (1800 → 2, 12.34567 → 5). */
+export function priceDecimals(v: DecimalInput, max = 5): number {
+  return Math.min(max, Math.max(2, construct(v).decimalPlaces()));
 }
 
 /** '₱1,234.56' / '-₱1,234.56'. */

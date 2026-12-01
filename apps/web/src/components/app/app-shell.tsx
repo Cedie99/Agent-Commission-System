@@ -11,6 +11,7 @@ import {
   Package,
   Percent,
   Settings,
+  Tags,
   TriangleAlert,
   Upload,
   Users,
@@ -49,6 +50,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Data',
     items: [
       { to: '/imports', label: 'Imports', icon: Upload, perm: 'imports:read' },
+      { to: '/price-list-items', label: 'Price List Items', icon: Tags, perm: 'imports:read' },
       { to: '/customers', label: 'Customers', icon: Building2, perm: 'customers:read' },
       { to: '/products', label: 'Products', icon: Package, perm: 'customers:read' },
       { to: '/people', label: 'People', icon: Users, perm: 'people:read' },
@@ -82,6 +84,7 @@ export function requiredPermission(pathname: string): Permission | null {
 const CRUMBS: Record<string, string> = {
   '': 'Dashboard',
   imports: 'Imports',
+  'price-list-items': 'Price List Items',
   customers: 'Customers',
   products: 'Products',
   people: 'People',

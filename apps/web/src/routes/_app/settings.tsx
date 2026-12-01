@@ -98,6 +98,9 @@ function SettingsPage() {
                 <Button variant="outline" size="sm" onClick={() => openMapping(null, 'COLLECTIONS')}>
                   <Plus /> Collections mapping
                 </Button>
+                <Button variant="outline" size="sm" onClick={() => openMapping(null, 'PRICELIST')}>
+                  <Plus /> Price list mapping
+                </Button>
               </div>
             )}
           </CardHeader>

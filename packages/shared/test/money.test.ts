@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cellToIsoDate } from '../src/zod';
-import { D, formatPercent, formatPHP, formatRate, roundMoney } from '../src/money';
+import { D, formatPercent, formatPHP, formatRate, priceDecimals, roundMoney } from '../src/money';
 
 describe('money', () => {
   it('refuses JS numbers at runtime', () => {
@@ -16,6 +16,22 @@ describe('money', () => {
     expect(D.fromExcel('')).toBeNull();
     expect(D.fromExcel({ result: 12 })!.toFixed(0)).toBe('12');
     expect(() => D.fromExcel('abc')).toThrow();
+  });
+
+  it('rounds Excel cells to 4 dp by default, or to the places asked for (ERIC6 prices keep 5)', () => {
+    expect(D.fromExcel(12.34567)!.toFixed()).toBe('12.3457');
+    expect(D.fromExcel(12.34567, 5)!.toFixed()).toBe('12.34567');
+    expect(D.fromExcel({ result: 1.234567 }, 5)!.toFixed()).toBe('1.23457');
+    expect(D.fromExcel('₱2,500.125', 5)!.toFixed()).toBe('2500.125');
+  });
+
+  it('shows prices with as many decimals as they need: at least 2, at most 5', () => {
+    expect(priceDecimals('1800')).toBe(2);
+    expect(priceDecimals('1800.00000')).toBe(2);
+    expect(priceDecimals('1500.25')).toBe(2);
+    expect(priceDecimals('51.125')).toBe(3);
+    expect(priceDecimals('12.34567')).toBe(5);
+    expect(priceDecimals('1.123456789')).toBe(5);
   });
 
   it('formats PHP', () => {
