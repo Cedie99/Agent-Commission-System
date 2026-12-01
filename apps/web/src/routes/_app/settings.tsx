@@ -1,16 +1,136 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus } from 'lucide-react';
+import { Pencil, Plus } from 'lucide-react';
 import { useState } from 'react';
-import { FIELDS_BY_TYPE, type ImportType } from '@ocs/shared';
-import { EngineSettingsCard, type EngineSetting } from '@/components/app/engine-settings';
+import { FIELDS_BY_TYPE, type ImportType, type ReportAgent } from '@ocs/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader } from '@/components/ui/primitives';
+import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader, Textarea } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { can } from '@/lib/auth';
 
 export const Route = createFileRoute('/_app/settings')({ component: SettingsPage });
+
+// The commission engine settings (EngineSettingsCard) are hidden with the rest of commission for now.
+function SettingsPage() {
+  return (
+    <>
+      <PageHeader title="Settings" description="Reference data for the deposit collection report, and how ERIC6 price list files are read." />
+      <div className="flex flex-col gap-3">
+        <AgentListCard />
+        <PriceListMappingsCard />
+      </div>
+    </>
+  );
+}
+
+/** Excel rows pasted as text: one per line, AGENT and TYPE separated by a tab. */
+function parseAgents(text: string): { agents: ReportAgent[]; problems: string[] } {
+  const agents: ReportAgent[] = [];
+  const problems: string[] = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    if (!line.trim()) return;
+    const cut = line.lastIndexOf('\t');
+    if (cut < 0) {
+      problems.push(`Line ${i + 1}: no TYPE (put AGENT and TYPE in two columns)`);
+      return;
+    }
+    const name = line.slice(0, cut);
+    const type = line.slice(cut + 1).trim();
+    if (!name.trim() || !type) problems.push(`Line ${i + 1}: AGENT and TYPE are both required`);
+    else if (!(i === 0 && name.trim().toUpperCase() === 'AGENT' && type.toUpperCase() === 'TYPE')) agents.push({ name, type });
+  });
+  return { agents, problems };
+}
+
+function AgentListCard() {
+  const qc = useQueryClient();
+  const canWrite = can('imports:write');
+  const list = useQuery({ queryKey: ['report-agents'], queryFn: () => api<ReportAgent[]>('/settings/report-agents') });
+  const [text, setText] = useState<string | null>(null);
+  const parsed = text === null ? null : parseAgents(text);
+  const save = useMutation({
+    mutationFn: (agents: ReportAgent[]) => api<ReportAgent[]>('/settings/report-agents', { method: 'PUT', json: { agents } }),
+    onSuccess: () => {
+      setText(null);
+      void qc.invalidateQueries({ queryKey: ['report-agents'] });
+      void qc.invalidateQueries({ queryKey: ['import-report'] });
+    },
+  });
+  const agents = list.data ?? [];
+
+  return (
+    <Card className="max-w-3xl">
+      <CardHeader>
+        <CardTitle>AGENT / TYPE list ({agents.length})</CardTitle>
+        {canWrite && text === null && (
+          <Button variant="outline" size="sm" onClick={() => setText(agents.map((a) => `${a.name}\t${a.type}`).join('\n'))}>
+            <Pencil /> Edit
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent>
+        <p className="mb-2 text-xs text-muted-foreground">
+          The list Finance keeps in columns AGENT and TYPE of the monthly sheet. The report's TP column looks each Customer Name up here (exact name, any case) and shows its TYPE, or #N/A. It's also
+          printed down the AGENT / TYPE columns of every generated sheet, in this order.
+        </p>
+        {list.error && <Alert>{list.error.message}</Alert>}
+        {text !== null ? (
+          <div className="flex flex-col gap-2">
+            <p className="text-xs">Copy the two columns from Excel (AGENT, TYPE) and paste them here, one per line. Saving replaces the whole list.</p>
+            <Textarea rows={16} className="font-mono text-[12px]" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+            {parsed && parsed.problems.length > 0 && (
+              <Alert>
+                {parsed.problems.slice(0, 8).map((p) => (
+                  <div key={p}>{p}</div>
+                ))}
+                {parsed.problems.length > 8 && <div>…and {parsed.problems.length - 8} more</div>}
+              </Alert>
+            )}
+            {save.error && <Alert>{save.error.message}</Alert>}
+            <div className="flex items-center justify-end gap-2">
+              <span className="mr-auto text-xs text-muted-foreground">{parsed?.agents.length ?? 0} entries</span>
+              <Button variant="outline" size="sm" onClick={() => setText(null)}>
+                Cancel
+              </Button>
+              <Button size="sm" disabled={!parsed || parsed.problems.length > 0 || save.isPending} onClick={() => parsed && save.mutate(parsed.agents)}>
+                Save list
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="max-h-[60vh] overflow-auto rounded-md border border-border">
+            <table className="w-full border-collapse text-[12px]">
+              <thead className="sticky top-0">
+                <tr>
+                  <th className="w-10 border border-border bg-muted px-1.5 py-1 text-right font-normal text-muted-foreground">#</th>
+                  <th className="border border-border bg-[#ffff00] px-1.5 py-1 text-left font-normal text-black">AGENT</th>
+                  <th className="border border-border bg-[#ffff00] px-1.5 py-1 text-left font-normal text-black">TYPE</th>
+                </tr>
+              </thead>
+              <tbody>
+                {agents.map((a, i) => (
+                  <tr key={i}>
+                    <td className="border border-border px-1.5 text-right text-muted-foreground">{i + 1}</td>
+                    <td className="whitespace-pre border border-border px-1.5">{a.name}</td>
+                    <td className="border border-border px-1.5">{a.type}</td>
+                  </tr>
+                ))}
+                {agents.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="px-2 py-6 text-center text-muted-foreground">
+                      Empty. {canWrite ? 'Click Edit and paste the list from the monthly sheet.' : ''}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 interface MappingConfig {
   sheet?: string | number;
@@ -38,11 +158,10 @@ interface MappingForm {
   base: MappingConfig | null;
 }
 
-function SettingsPage() {
+/** Column mappings for the ERIC6 price list import (the deposit collection report has a fixed format, no mapping). */
+function PriceListMappingsCard() {
   const qc = useQueryClient();
-  // Confidential settings (graceDays) are filtered server-side for non-Finance roles.
-  const settings = useQuery({ queryKey: ['engine-settings'], queryFn: () => api<EngineSetting[]>('/settings/engine') });
-  const mappings = useQuery({ queryKey: ['mappings', 'all'], queryFn: () => api<Mapping[]>('/settings/import-mappings') });
+  const mappings = useQuery({ queryKey: ['mappings', 'all'], queryFn: () => api<Mapping[]>('/settings/import-mappings?type=PRICELIST') });
   const [mapping, setMapping] = useState<MappingForm | null>(null);
 
   const saveMapping = useMutation({
@@ -81,23 +200,11 @@ function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" description="The rules the calculation uses, and how ERIC6 import files are read." />
-      <div className="grid gap-3 xl:grid-cols-2">
-        <div>
-          {settings.error && <Alert className="mb-3">{settings.error.message}</Alert>}
-          <EngineSettingsCard settings={settings.data ?? []} />
-        </div>
-        <Card>
+      <Card className="max-w-3xl">
           <CardHeader>
-            <CardTitle>Import column mappings</CardTitle>
+            <CardTitle>Price list column mappings</CardTitle>
             {can('settings:read') && (
               <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={() => openMapping(null, 'SALES')}>
-                  <Plus /> Sales mapping
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => openMapping(null, 'COLLECTIONS')}>
-                  <Plus /> Collections mapping
-                </Button>
                 <Button variant="outline" size="sm" onClick={() => openMapping(null, 'PRICELIST')}>
                   <Plus /> Price list mapping
                 </Button>
@@ -128,9 +235,9 @@ function SettingsPage() {
                 </table>
               </div>
             ))}
+            {mappings.data?.length === 0 && <p className="text-xs text-muted-foreground">No price list mapping yet.</p>}
           </CardContent>
         </Card>
-      </div>
 
       <Dialog open={!!mapping} onOpenChange={(o) => !o && setMapping(null)}>
         <DialogContent title={mapping ? (mapping.id ? `Edit ${mapping.name}` : `New ${mapping.importType.toLowerCase()} mapping`) : ''} description="Separate alternative ERIC6 header names with |." className="max-w-2xl">

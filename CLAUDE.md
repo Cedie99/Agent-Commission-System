@@ -1,8 +1,12 @@
 # CLAUDE.md: Agent Commission Computation System (Oracle Petroleum)
 
-Internal web app. It imports ERIC6 (Jupiter Systems) sales and collections exports (Excel/CSV, no API),
-computes commissions for Account Specialists and Sales Personnel, routes runs through approval, and
-(later) produces statements and a payout register. Currency is PHP (₱), volumes are liters.
+Internal web app. Finance uploads ERIC6 (Jupiter Systems)'s raw deposit collection report (the `Page 1` sheet, Excel/CSV,
+no API) and the app generates Finance's monthly sheet from it (e.g. `JUNE 2026`), cell for cell: see
+`packages/shared/src/collection-report.ts` and "Import: the deposit collection report" in `docs/commission-rules.md`.
+Commission computation (below) is **hidden from the menu for now**: the report doesn't carry the channel/product/payee
+data it needs. Its code and tables are kept for when it's rebuilt on top of the report. That part computes
+commissions for Account Specialists and Sales Personnel and (later) produces statements and a payout register.
+Currency is PHP (₱), volumes are liters.
 
 Business rules: `docs/commission-rules.md`. Unanswered questions: `docs/open-questions.md`. **Never invent
 answers to open questions.** Keep them configurable and raise an EXCEPTION when a rule is undefined.
@@ -15,7 +19,7 @@ packages/engine   PURE commission engine + Vitest (test/golden/ = Finance hand-c
 apps/api          NestJS + Prisma + PostgreSQL + pg-boss. prisma/ (schema, migrations, seed), scripts/ (samples, smoke)
 apps/web          React + Vite + TanStack Router/Query/Table + Tailwind v4 + hand-rolled shadcn-style ui/
 docs/             rules and open questions
-samples/          sample ERIC6-style import files matching the default column mapping
+samples/          sample raw ERIC6 deposit collection reports (`Page 1` format)
 ```
 
 ## Non-negotiable rules
@@ -49,7 +53,7 @@ samples/          sample ERIC6-style import files matching the default column ma
 ```bash
 pnpm install
 pnpm db:migrate          # prisma migrate dev (apps/api/.env → DATABASE_URL)
-pnpm db:seed             # roles, users, sample master data, rate tables, engine settings, import mappings
+pnpm db:seed             # roles, users, sample master data, rate tables, engine settings
 pnpm db:reset            # drop + migrate + seed (dev only)
 pnpm dev                 # builds packages, then runs tsup --watch, Nest (:3000) and Vite (:5173) in parallel
 pnpm test                # shared + engine + api unit tests (Vitest)
@@ -89,6 +93,9 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - When adding an engine rule: add tests first (including grace/edge cases), keep explanations agent-safe, and bump `ENGINE_VERSION`.
 
 ## Not built yet (stubs/placeholders)
+
+- Commission on top of the deposit collection report (Compute Runs, Rates, Exceptions, Statements, Ledgers are hidden;
+  the Customers and Products pages/APIs and the People page were removed — `/people` stays for linking sign-in accounts)
 
 - SP_MONTHLY components (SASI, AMSI, NOVI, Chemical, RSR)
 - Statements and payout register

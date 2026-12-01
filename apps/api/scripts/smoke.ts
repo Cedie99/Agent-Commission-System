@@ -3,14 +3,15 @@
  * End-to-end smoke test against a running API (fresh seeded DB recommended: pnpm db:reset).
  *   pnpm --filter @ocs/api smoke
  *
- * 1. log in as finance → upload + commit the merged collection-template sample
- * 2. create an AS_WEEKLY run for 2026-10-05..2026-10-11 and wait for it
- * 3. check computed totals / statuses / explanations
- * 4. lock (finance) — no approval step; recompute must then fail
- * 5. log in as as1 → confirm no grace / actualDays / internalNotes leak
+ * 1. log in as finance → upload the sample raw ERIC6 deposit collection report (pnpm samples)
+ * 2. check the generated OCTOBER 2026 report row by row (see samples/README.md)
+ * 3. adjust a credit-memo line, export the sheet, reset the adjustment
+ * 4. permissions: agents can't see imports, the report or engine settings
  */
+import ExcelJS from 'exceljs';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { SAMPLE_NAME } from './make-samples';
 
 const API = process.env.API_URL ?? 'http://localhost:3000';
 const PASSWORD = process.env.SEED_DEFAULT_PASSWORD ?? 'ChangeMe123!';
@@ -22,7 +23,7 @@ function check(cond: unknown, msg: string) {
   if (!cond) failures++;
 }
 
-async function call<T = any>(token: string | null, method: string, path: string, body?: unknown): Promise<{ status: number; data: T }> {
+async function call<T = any>(token: string | null, method: string, path: string, body?: unknown): Promise<{ status: number; data: T; raw: ArrayBuffer }> {
   const headers: Record<string, string> = {};
   if (token) headers.authorization = `Bearer ${token}`;
   let payload: FormData | string | undefined;
@@ -32,14 +33,14 @@ async function call<T = any>(token: string | null, method: string, path: string,
     payload = JSON.stringify(body);
   }
   const res = await fetch(`${API}${path}`, { method, headers, body: payload });
-  const text = await res.text();
-  let data: any = text;
+  const raw = await res.arrayBuffer();
+  let data: any = null;
   try {
-    data = JSON.parse(text);
+    data = JSON.parse(Buffer.from(raw).toString('utf8'));
   } catch {
     /* not json */
   }
-  return { status: res.status, data };
+  return { status: res.status, data, raw };
 }
 
 async function login(email: string) {
@@ -48,7 +49,7 @@ async function login(email: string) {
   return r.data.accessToken as string;
 }
 
-async function waitFor<T>(fn: () => Promise<T>, done: (v: T) => boolean, label: string, timeoutMs = 60_000): Promise<T> {
+async function waitFor<T>(fn: () => Promise<T>, done: (v: T) => boolean, label: string, timeoutMs = 120_000): Promise<T> {
   const t0 = Date.now();
   for (;;) {
     const v = await fn();
@@ -58,76 +59,66 @@ async function waitFor<T>(fn: () => Promise<T>, done: (v: T) => boolean, label: 
   }
 }
 
-async function importFile(token: string, file: string) {
-  const fd = new FormData();
-  fd.append('type', 'COLLECTIONS');
-  fd.append('file', new Blob([readFileSync(resolve(SAMPLES, file))]), file);
-  const up = await call(token, 'POST', '/imports', fd);
-  check(up.status === 201, `upload ${file} → ${up.status}`);
-  const batch = await waitFor(() => call(token, 'GET', `/imports/${up.data.id}`), (r) => !['UPLOADED', 'VALIDATING'].includes(r.data.status), `${file} validation`);
-  check(batch.data.status === 'VALIDATED', `${file} validated: ${batch.data.validCount} valid, ${batch.data.errorCount} errors, ${batch.data.duplicateCount} dup`);
-  const c = await call(token, 'POST', `/imports/${up.data.id}/commit`);
-  check(c.status === 201, `${file} committed (${c.data.inserted} rows)`);
-}
-
 async function main() {
   console.log(`Smoke test against ${API}`);
   const fin = await login('finance@ocs.local');
-  const vp = await login('vp@ocs.local');
   const as1 = await login('as1@ocs.local');
 
-  const tables = await call(fin, 'GET', '/rates/tables');
-  check(tables.data.length >= 2 && tables.data.reduce((n: number, t: any) => n + t.entries.length, 0) >= 56, `seeded rate tables loaded (${tables.data.length} tables)`);
+  console.log('AGENT list');
+  const priorAgents = (await call(fin, 'GET', '/settings/report-agents')).data;
+  const put = await call(fin, 'PUT', '/settings/report-agents', { agents: [{ name: 'JUAN DELA CRUZ', type: 'SS' }, { name: 'ZETA HAULERS INC.', type: 'TP' }] });
+  check(put.status === 200 && put.data.length === 2, 'finance sets the AGENT / TYPE list');
 
-  console.log('Imports');
-  await importFile(fin, 'collection-template.xlsx');
+  console.log('Upload');
+  const file = `${SAMPLE_NAME}.xlsx`;
+  const fd = new FormData();
+  fd.append('file', new Blob([readFileSync(resolve(SAMPLES, file))]), file);
+  const up = await call(fin, 'POST', '/imports', fd);
+  check(up.status === 201, `upload ${file} → ${up.status}`);
+  const batch = await waitFor(() => call(fin, 'GET', `/imports/${up.data.id}`), (r) => !['UPLOADED', 'VALIDATING'].includes(r.data.status), 'validation');
+  check(batch.data.status === 'VALIDATED', `validated: ${batch.data.rowCount} rows, ${batch.data.errorCount} errors`);
+  const s = batch.data.reportStats ?? {};
+  check(s.creditMemoRows === 1 && s.zeroQuantityRows === 1 && s.supersededRows === 3 && s.selected === 7, `selection stats ${JSON.stringify(s)}`);
 
-  console.log('Compute run');
-  const created = await call(fin, 'POST', '/compute-runs', { runType: 'AS_WEEKLY', periodStart: '2026-10-05', periodEnd: '2026-10-11' });
-  check(created.status === 201, `run created (${created.data.id})`);
-  const run = await waitFor(() => call(fin, 'GET', `/compute-runs/${created.data.id}`), (r) => ['DRAFT', 'FAILED'].includes(r.data.status), 'run compute');
-  check(run.data.status === 'DRAFT', `run computed → ${run.data.status} ${run.data.error ?? ''}`);
-  const t = run.data.totals;
-  console.log('   totals:', JSON.stringify({ computed: t.computed, pending: t.pending, exceptions: t.exceptions, grandTotal: t.grandTotal, byType: t.byType }));
-  check(t.grandTotal === '14600.00', `grand total ₱14,600.00 (got ${t.grandTotal})`);
-  check(t.byType.VOLUME === '12600.00' && t.byType.PRICE === '2000.00', 'volume ₱12,600.00 + price ₱2,000.00');
-  check(t.computed === 9 && t.pending === 3 && t.exceptions === 1, '9 computed (incl. SI-1005 forfeited at ₱0), 3 pending, 1 exception');
+  console.log('Report');
+  const rep = await call(fin, 'GET', `/imports/${up.data.id}/report`);
+  check(rep.data.month === '2026-10' && rep.data.sheetName === 'OCTOBER 2026', `defaults to the month in the file name (${rep.data.sheetName})`);
+  check(JSON.stringify(rep.data.months) === JSON.stringify([{ month: '2026-11', rows: 1 }, { month: '2026-10', rows: 5 }, { month: '2026-09', rows: 1 }]), 'months: Nov 1, Oct 5, Sep 1');
+  const rows = rep.data.rows;
+  check(rows.map((r: any) => r.invoiceNo).join(',') === 'DC0000009003,OPC000009007,OPC000009002,DC0000009001,DMY000009006', 'Oct rows, newest OR/CR Date first');
+  const [gamma, zeta, beta, alpha, eps] = rows;
+  check(gamma.itemNumber === '2350' && gamma.itemNumberNumeric && gamma.packaging === '12X1.1L' && gamma.volume === '132.0000' && gamma.official === null, 'GAMMA: item 2350, 12X1.1L, volume 132, no Official');
+  check(gamma.as === 'Pedro Santos' && gamma.ss === ' Juan Dela Cruz' && gamma.sm === ' M. Reyes', 'Salesman split untrimmed');
+  check(gamma.creditMemos.length === 1 && gamma.creditMemos[0].orNo === 'CM0000020001', 'GAMMA flagged with its credit memo');
+  check(zeta.packaging === '' && zeta.volume === '0.0000' && zeta.official === '1680.0000' && zeta.tp === 'TP', 'ZETA: no packaging, Official 1,680, TP');
+  check(beta.orNo === 'CR0000020002' && beta.official === '45248.0000' && beta.volume === '400.0000', 'BETA: latest payment kept, Official 45,248');
+  check(alpha.priceList === 'DRO PLATINUM DEALER' && alpha.itemNumber === 'FP0621' && alpha.tp === '#N/A', 'ALPHA: first price list kept, "-O" stripped, TP #N/A');
+  check(eps.volume === '296.4000' && eps.itemNumber === '2474', 'EPSILON: 24X650ML → 296.40');
+  check(rep.data.totals.amount === '100866.0000' && rep.data.totals.volume === '852.4000' && rep.data.totals.official === '46928.0000', 'totals');
 
-  const res = await call(fin, 'GET', `/compute-runs/${created.data.id}/results?pageSize=100`);
-  const line = (inv: string, n = 1) => res.data.items.find((r: any) => r.invoiceNo === inv && r.lineNo === n);
-  check(line('SI-1001')?.components.find((c: any) => c.type === 'VOLUME')?.explanation === '900.00 L × ₱3.50/L = ₱3,150.00 (EU, Standard, 30 days)', 'SI-1001#1 volume explanation');
-  check(line('SI-1001')?.components.find((c: any) => c.type === 'PRICE')?.explanation === 'Overprice ₱50.00 × 50.00 qty × 80% = ₱2,000.00 (EU, 30 days)', 'SI-1001#1 price explanation');
-  check(line('SI-1008')?.termBucket === 'D30' && line('SI-1009')?.termBucket === 'D60', 'grace edge: day 42 → D30, day 43 → D60');
-  check(
-    line('SI-1005')?.status === 'COMPUTED' && line('SI-1005')?.components.find((c: any) => c.type === 'VOLUME')?.amount === '0.0000' && /forfeited/.test(line('SI-1005')?.components[0]?.explanation ?? ''),
-    'SI-1005 Standard 120+ → forfeited at ₱0, not an exception',
-  );
-  check(line('SI-1010')?.exceptions[0]?.code === 'MISSING_PRICELIST_PRICE', 'SI-1010 → MISSING_PRICELIST_PRICE');
-  check(line('SI-1007')?.recognitionDate === '2026-10-10', 'SI-1007 recognized on last check (2026-10-10)');
-  check(['SI-1006', 'SI-1011', 'SI-1012'].every((i) => line(i)?.status === 'PENDING_COLLECTION'), 'no OR No / OR-CR Date → pending (not yet collected)');
-  check(line('SI-1001')?.actualDays === 35, 'finance sees actualDays');
+  console.log('Adjust a credit-memo line');
+  const adj = await call(fin, 'PATCH', `/imports/${up.data.id}/report/lines/${gamma.id}`, { quantity: '8', amount: '8600', note: 'CM0000020001: 2 returned' });
+  check(adj.status === 200 && adj.data.volume === '105.6000' && adj.data.amount === '8600.0000' && adj.data.adjusted, 'adjusted qty 8 / amount 8,600 → volume 105.6');
+  const exc = await call(fin, 'PATCH', `/imports/${up.data.id}/report/lines/${zeta.id}`, { excluded: true });
+  check(exc.status === 200 && exc.data.excluded, 'excluded a line');
+  const xlsx = await call(fin, 'GET', `/imports/${up.data.id}/report.xlsx`);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(xlsx.raw);
+  const ws = wb.getWorksheet('OCTOBER 2026');
+  check(xlsx.status === 200 && ws?.getRow(1).getCell(19).value === 'TYPE' && ws.getRow(2).getCell(9).value === 8600 && ws.getRow(3).getCell(2).value === 'OPC000009002', 'export: sheet OCTOBER 2026, adjusted amount, excluded row left out');
+  check(ws?.getRow(2).getCell(18).value === 'JUAN DELA CRUZ', 'export: AGENT list in column R');
+  await call(fin, 'PATCH', `/imports/${up.data.id}/report/lines/${gamma.id}`, { quantity: null, amount: null, note: null });
+  const reset = await call(fin, 'PATCH', `/imports/${up.data.id}/report/lines/${zeta.id}`, { excluded: false });
+  check(reset.data.excluded === false && (await call(fin, 'GET', `/imports/${up.data.id}/report`)).data.rows[0].amount === '10750.0000', 'adjustments reset to the export values');
 
-  console.log('Finalize (no approval step)');
-  check((await call(as1, 'GET', `/compute-runs/${created.data.id}`)).status === 403, 'AS cannot see a DRAFT run');
-  check((await call(as1, 'POST', `/compute-runs/${created.data.id}/transition`, { to: 'LOCKED' })).status === 403, 'AS cannot lock');
-  check((await call(vp, 'POST', `/compute-runs/${created.data.id}/transition`, { to: 'LOCKED' })).status === 403, 'VP cannot lock (no approval role anymore)');
-  check((await call(fin, 'POST', `/compute-runs/${created.data.id}/transition`, { to: 'LOCKED' })).status === 201, 'finance locks directly');
-  check((await call(fin, 'POST', `/compute-runs/${created.data.id}/recompute`)).status === 409, 'recompute of a LOCKED run → 409');
-  check((await call(fin, 'POST', `/compute-runs/${created.data.id}/transition`, { to: 'DRAFT' })).status === 409, 'LOCKED → DRAFT → 409');
+  console.log('Permissions (as1@ocs.local)');
+  check((await call(as1, 'GET', '/imports')).status === 403, 'AS cannot list imports');
+  check((await call(as1, 'GET', `/imports/${up.data.id}/report`)).status === 403, 'AS cannot read the report');
+  check((await call(as1, 'PUT', '/settings/report-agents', { agents: [] })).status === 403, 'AS cannot change the AGENT list');
+  check((await call(as1, 'GET', '/settings/engine')).status === 403, 'AS cannot read engine settings (grace period)');
 
-  console.log('Confidentiality (as1@ocs.local)');
-  const asRun = await call(as1, 'GET', `/compute-runs/${created.data.id}`);
-  const asRes = await call(as1, 'GET', `/compute-runs/${created.data.id}/results?pageSize=100`);
-  const asSettings = await call(as1, 'GET', '/settings/engine');
-  const blob = JSON.stringify([asRun.data, asRes.data]);
-  check(asRun.status === 200 && asRes.status === 200, 'AS can read the locked run');
-  check(!/grace/i.test(blob), 'no "grace" anywhere in AS responses');
-  check(!/actualDays|internalNotes|rulesetSnapshot/.test(blob), 'no actualDays / internalNotes / rulesetSnapshot');
-  check(asRes.data.items.every((r: any) => r.components.every((c: any) => c.payeeName.includes('One'))), 'AS sees only their own lines');
-  check(asRun.data.totals.grandTotal === '11400.00', `AS sees own total ₱11,400.00 (got ${asRun.data.totals.grandTotal})`);
-  check(asRun.data.totals.computed === 7 && asRun.data.totals.byPayee.length === 1, `AS sees own line counts only, incl. SI-1005 forfeited at ₱0 (computed ${asRun.data.totals.computed})`);
-  check(asSettings.status === 403, 'AS cannot read engine settings');
-  check((await call(as1, 'GET', '/rates/resolve?asOf=2026-10-11')).status === 403, 'AS cannot resolve the RuleSet');
+  await call(fin, 'DELETE', `/imports/${up.data.id}`);
+  await call(fin, 'PUT', '/settings/report-agents', { agents: priorAgents });
 
   console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll smoke checks passed');
   process.exit(failures ? 1 : 0);

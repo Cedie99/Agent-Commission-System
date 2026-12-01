@@ -6,3 +6,8 @@ coverage/
 apps/api/uploads/
 .turbo/
 .vite/
+
+# Excel lock files, the router plugin's temp folder, and real ERIC6 data kept only locally
+samples/~$*
+apps/web/.tanstack/
+samples/*FULL COPY*.xlsx

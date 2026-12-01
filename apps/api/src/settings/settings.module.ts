@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Injectable, Module, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { canSeeConfidential, engineSettingProblem, FIELDS_BY_TYPE, IMPORT_TYPES, ImportMappingConfig, zIsoDate, type ImportType } from '@ocs/shared';
+import { canSeeConfidential, engineSettingProblem, FIELDS_BY_TYPE, IMPORT_TYPES, ImportMappingConfig, ReportAgentsDto, zIsoDate, type ImportType, type ReportAgent } from '@ocs/shared';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
@@ -72,6 +72,23 @@ export class SettingsService {
     await this.audit.log({ userId: user.id, action: id ? 'importMapping.update' : 'importMapping.create', entity: 'ImportMapping', entityId: row.id, before, after: row });
     return row;
   }
+
+  /** The AGENT / TYPE list beside the deposit collection report (TP looks customers up in it), in order. */
+  async reportAgents(): Promise<ReportAgent[]> {
+    const rows = await this.prisma.reportAgent.findMany({ orderBy: { position: 'asc' } });
+    return rows.map((r) => ({ name: r.name, type: r.type }));
+  }
+
+  /** Replaces the whole list (it's edited as one table, like the sheet's columns R–S). */
+  async setReportAgents(dto: ReportAgentsDto, user: RequestUser): Promise<ReportAgent[]> {
+    const before = await this.reportAgents();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.reportAgent.deleteMany({});
+      if (dto.agents.length) await tx.reportAgent.createMany({ data: dto.agents.map((a, position) => ({ position, name: a.name, type: a.type })) });
+      await this.audit.log({ userId: user.id, action: 'reportAgents.set', entity: 'ReportAgent', before: { count: before.length, agents: before }, after: { count: dto.agents.length, agents: dto.agents } }, tx);
+    });
+    return this.reportAgents();
+  }
 }
 
 @Controller('settings')
@@ -112,6 +129,18 @@ export class SettingsController {
   @RequirePermission('settings:read')
   updateMapping(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(MappingDto)) dto: MappingDto, @CurrentUser() u: RequestUser) {
     return this.settings.upsertMapping(id, dto, u);
+  }
+
+  @Get('report-agents')
+  @RequirePermission('imports:read')
+  reportAgents() {
+    return this.settings.reportAgents();
+  }
+
+  @Put('report-agents')
+  @RequirePermission('imports:write')
+  setReportAgents(@Body(new ZodPipe(ReportAgentsDto)) dto: ReportAgentsDto, @CurrentUser() u: RequestUser) {
+    return this.settings.setReportAgents(dto, u);
   }
 }
 

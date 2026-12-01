@@ -9,14 +9,12 @@ import { ErrorsFilter } from './common/errors.filter';
 import { PrismaModule } from './common/prisma.service';
 import { RedactionInterceptor } from './common/redaction';
 import { ComputeRunsModule } from './compute-runs/compute-runs.module';
-import { CustomersModule } from './customers/customers.module';
 import { ExceptionsModule } from './exceptions/exceptions.module';
 import { ImportsModule } from './imports/imports.module';
 import { JobsModule } from './jobs/jobs.service';
 import { LedgersModule } from './ledgers/ledgers.module';
 import { MyCommissionModule } from './my-commission/my-commission.module';
 import { PeopleModule } from './people/people.module';
-import { ProductsModule } from './products/products.module';
 import { RatesModule } from './rates/rates.module';
 import { SettingsModule } from './settings/settings.module';
 import { UsersModule } from './users/users.module';
@@ -44,9 +42,7 @@ class HealthController {
     ImportsModule,
     RatesModule,
     SettingsModule,
-    CustomersModule,
     PeopleModule,
-    ProductsModule,
     ComputeRunsModule,
     MyCommissionModule,
     AdminModule,

@@ -1,15 +1,23 @@
 /**
- * Packaging → volume lookup, transcribed verbatim from Finance's deposit/collection workbook
- * (the `<MONTH>` sheet's `Packaging` and `Volume` columns, and the `Sheet1` token list they're
- * built from). See docs/commission-rules.md for the citation. Do not "fix" the 3-token gap below —
- * it's a gap in Finance's own sheet (a token `Sheet1` can match that the `Volume` formula never
- * handles), not a bug introduced here; replicate it as a missing multiplier, not a guessed one.
+ * Packaging → Volume, replicating the `Packaging` (G) and `Volume` (H) columns of Finance's monthly
+ * deposit-collection sheet (e.g. `JUNE 2026`), which are built from the `Sheet1` token list:
+ *
+ *   G = IFERROR(INDEX(Sheet1!$A:$A, MATCH(TRUE, ISNUMBER(SEARCH(" "&Sheet1!$A:$A&" ", " "&E&" ")), 0)), "")
+ *   H = IF(G="12X1.1L", F*12*1.1, IF(G="12X180", F*12*0.18, … , 0))
+ *
+ * Do not "clean up" the quirks below — they are what the sheet does, and the generated report has to
+ * match it cell for cell.
  */
-import { D } from './money';
+import { D, type Decimal } from './money';
 
-/** `Sheet1` column A, in order (first match wins when searching Item Description). De-duplicated;
- *  the original sheet repeats "6X2" three times and "12X1" twice with no effect on behaviour. */
-export const PACKAGING_TOKENS: string[] = [
+/**
+ * `Sheet1` column A, in sheet order (first match wins). Row 1 is the header "PACKAGING", which the
+ * formula searches too, so an Item Description containing the word PACKAGING gets packaging
+ * "PACKAGING" (and volume 0). The sheet repeats "6X2" three times and "12X1" twice; the repeats can
+ * never be reached by MATCH, so they are left out.
+ */
+export const PACKAGING_TOKENS: readonly string[] = [
+  'PACKAGING',
   '12X180',
   '24X500G',
   '12X1',
@@ -71,13 +79,16 @@ export const PACKAGING_TOKENS: string[] = [
 ];
 
 /**
- * Token → multiplier (qty × multiplier = liters), from the `Volume` column's nested IF chain,
- * first occurrence wins (later duplicate branches for the same token are unreachable in the
- * original formula too). `6X2KG`, `24X650ML` and `24X250ML` are deliberately absent: they're
- * real `Sheet1` tokens the `Volume` formula never has a branch for, so a match on them yields
- * no liters (held as an import exception), the same outcome the original sheet produces.
+ * Volume per unit of Quantity for each packaging token: the `Volume` formula's nested IF chain,
+ * first branch wins (later duplicate branches, e.g. `12X900ML → F*12*900`, are unreachable in the
+ * sheet too). A token with no entry here — `PACKAGING`, and blank packaging — has volume 0, as the
+ * formula's final `0` does.
+ *
+ * `24X650ML`, `24X250ML` and `6X2KG` have no branch in the formula. Finance types their volumes in
+ * by hand instead (e.g. 19 × MP FOAM CLEANER 24X650ML = 296.4), so they're included here with the
+ * per-unit volume those hand-entered values use: 24 × 0.65, 24 × 0.25 and 6 × 2.
  */
-export const PACKAGING_MULTIPLIERS: Record<string, string> = {
+export const PACKAGING_MULTIPLIERS: Readonly<Record<string, string>> = {
   '12X1.1L': '13.2',
   '12X180': '2.16',
   '24X500G': '12',
@@ -133,26 +144,31 @@ export const PACKAGING_MULTIPLIERS: Record<string, string> = {
   '6X2': '12',
   '24X0.5KG': '12',
   '50X250ML': '12.5',
+  // Not in the formula; Finance's hand-entered values (see above).
+  '24X650ML': '15.6',
+  '24X250ML': '6',
+  '6X2KG': '12',
 };
 
 /**
- * Case-insensitive, whole-"word" substring match against PACKAGING_TOKENS, replicating
- * `SEARCH(" "&token&" ", " "&description&" ")` — first token (in Sheet1 order) that appears as a
- * space-delimited phrase inside the description.
+ * The `Packaging` cell for an Item Description: the first token (in `Sheet1` order) that appears as a
+ * space-delimited phrase in the description, case-insensitive, as `SEARCH(" "&token&" ", " "&desc&" ")`.
+ *
+ * Returns '' when nothing matches (the IFERROR fallback). One more quirk: the formula searches the
+ * whole column A:A, whose empty cells below the list make the search string "  " (two spaces). So a
+ * description with two spaces in a row, or a leading/trailing space, that matches no real token gets
+ * INDEX of an empty cell, which Excel shows as 0 — returned here as '0'.
  */
-export function matchPackaging(description: string): string | null {
+export function packagingOf(description: string): string {
   const padded = ` ${description.toUpperCase()} `;
   for (const token of PACKAGING_TOKENS) {
     if (padded.includes(` ${token.toUpperCase()} `)) return token;
   }
-  return null;
+  return padded.includes('  ') ? '0' : '';
 }
 
-/** qty × the matched token's multiplier, or null if no token matches or the match has no multiplier. */
-export function deriveLiters(description: string, qty: string): string | null {
-  const token = matchPackaging(description);
-  if (token === null) return null;
-  const multiplier = PACKAGING_MULTIPLIERS[token];
-  if (multiplier === undefined) return null;
-  return D(qty).times(D(multiplier)).toFixed(4);
+/** The `Volume` cell: Quantity × the packaging's per-unit volume, or 0 if the packaging has none. */
+export function volumeOf(packaging: string, quantity: Decimal): Decimal {
+  const m = PACKAGING_MULTIPLIERS[packaging];
+  return m === undefined ? D('0') : quantity.times(D(m));
 }

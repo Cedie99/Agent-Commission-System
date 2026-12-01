@@ -42,6 +42,7 @@ const STATUS_TONES: Record<string, 'default' | 'primary' | 'success' | 'warning'
   UPLOADED: 'outline',
   VALIDATING: 'primary',
   VALIDATED: 'warning',
+  READY: 'success',
   COMMITTED: 'success',
   DISCARDED: 'outline',
   OPEN: 'danger',

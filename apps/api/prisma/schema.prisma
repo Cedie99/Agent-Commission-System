@@ -360,10 +360,13 @@ model ImportBatch {
   errorCount     Int            @default(0)
   duplicateCount Int            @default(0)
   errors         Json           @default("[]") /// file-level + summary errors
+  /// ReportSelectionStats (packages/shared/src/collection-report.ts) for deposit-collection uploads.
+  reportStats    Json?
   createdAt      DateTime       @default(now())
   committedAt    DateTime?
 
   rows           ImportRow[]
+  reportLines    CollectionReportLine[]
   invoiceLines   SalesInvoiceLine[]
   collections    Collection[]
   exceptions     ExceptionItem[]
@@ -385,6 +388,50 @@ model ImportRow {
   isDuplicate Boolean     @default(false)
 
   @@unique([batchId, rowNo])
+}
+
+/// One line of the generated Deposit Collection report (packages/shared/src/collection-report.ts): an
+/// invoice line's latest payment row from an upload's raw ERIC6 export, text kept verbatim. Packaging,
+/// Volume, Official and TP are computed when read, so they follow Finance's adjustments and the AGENT list.
+model CollectionReportLine {
+  id              String      @id @default(uuid()) @db.Uuid
+  batchId         String      @db.Uuid
+  batch           ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  /// Row number in the uploaded sheet.
+  sourceRowNo     Int
+  /// 'YYYY-MM' of orDate: the report month.
+  month           String
+  invoiceDate     DateTime    @db.Date
+  invoiceNo       String
+  customerName    String
+  itemNumber      String
+  itemDescription String
+  quantity        Decimal     @db.Decimal(18, 4)
+  amount          Decimal     @db.Decimal(18, 4)
+  orDate          DateTime    @db.Date
+  orNo            String
+  salesman        String
+  priceList       String
+  /// CreditMemoRef[]: credit memos ERIC6 shows against this line. Flagged for Finance to review.
+  creditMemos     Json        @default("[]")
+  /// Finance's manual adjustments (e.g. for a credit memo). null = use the export's value.
+  adjQuantity     Decimal?    @db.Decimal(18, 4)
+  adjAmount       Decimal?    @db.Decimal(18, 4)
+  excluded        Boolean     @default(false)
+  note            String?
+  adjustedById    String?     @db.Uuid
+  adjustedAt      DateTime?
+
+  @@unique([batchId, sourceRowNo])
+  @@index([batchId, month, orDate])
+}
+
+/// The AGENT / TYPE list Finance keeps beside the monthly report; TP looks each customer up in it.
+model ReportAgent {
+  id       String @id @default(uuid()) @db.Uuid
+  position Int    @unique
+  name     String
+  type     String
 }
 
 // ───────────────────────────── transactions ─────────────────────────────

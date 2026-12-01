@@ -50,37 +50,31 @@ traced formula. **Still needs Finance confirmation before this goes into the eng
 The AS is taken from the customer master when the invoice is imported. An `AS Code` column in the export overrides it.
 That value is then **frozen on the invoice line**, so later changes to the customer master don't change past results.
 
-## Import: one Collection import
+## Import: the deposit collection report
 
-There is a single import (`ImportType.COLLECTIONS` in the API, "Collection import" in the UI), not separate
-Sales and Collection imports. The real raw ERP export (`Page 1` of Finance's deposit/collection workbook)
-already carries sales fields (`Customer Name`, `Invoice No.`, `Item Number`, `Item Description`, `Quantity`,
-`Amount`) and collection fields (`OR/CR Date`, `OR No.`) on the same row, so one upload creates both
-`SalesInvoiceLine`s and their `Collection`s.
+There is one import: ERIC6's raw deposit collection report, uploaded exactly as exported (the `Page 1` sheet: Customer
+Name, Invoice No., Invoice Date, Item Number, Item Description, Quantity, Unit Conversion, Amount, OR/CR Date, OR No.,
+Salesman, Price List). There is no column mapping. From it the system generates Finance's monthly sheet (e.g.
+`JUNE 2026`) with the same 19 columns, and exports it as .xlsx. Code: `packages/shared/src/collection-report.ts` and
+`packaging.ts`.
 
-- **AS/SS/SM** come from the export's `Salesman` column, split on `/` into three names (e.g. "In House/ In
-  House/ M. Santos" → AS, SS, SM). Each name is matched against `Person.fullName` or `Person.aliases`
-  (case-insensitive). A name that matches no one (commonly "In House" — Finance's placeholder for "no
-  specific person") is treated as **not provided**, falling through to the Customer master's `asId`/`ssId`/
-  `smId`, exactly like an absent `AS Code` column — it is never forced to null over a Customer master
-  default. An ambiguous match (two People share the same name/alias) is a row error, same severity as an
-  unknown customer or product code. An explicit `AS Code`/`SS Code`/`SM Code` column, if mapped, still wins
-  over the `Salesman` split. `Person.aliases` exists specifically so `fullName` can stay a real name while
-  still matching the ERP's abbreviated `Salesman` tokens (e.g. "M. Santos", "Mdos").
-- **Liters** are derived from `Item Description`, transcribed verbatim from Finance's `<MONTH>` sheet's
-  `Packaging`/`Volume` columns (`packages/shared/src/packaging.ts`: `PACKAGING_TOKENS` is the sheet's token
-  list in search order, `PACKAGING_MULTIPLIERS` is the `Volume` column's token → multiplier table). A
-  description that matches no known token (or matches one of the three tokens the original sheet's `Volume`
-  formula never had a branch for — `6X2KG`, `24X650ML`, `24X250ML`, a gap in Finance's own sheet, not a bug
-  introduced here) holds the line as an import error rather than guessing a number. An explicit `Liters`
-  column, if mapped, always wins over this lookup.
-- **Collections** are derived at commit time, one per invoice, from the rows that have both an OR / CR No.
-  and an OR / CR Date mapped and present: amount = Σ(qty × unit price) over that invoice's lines in the file
-  (i.e. the file's one row-per-line always represents full collection of the invoice, never a partial
-  payment), cleared date = paid date = that OR / CR Date. An invoice with neither column populated gets no
-  Collection at all — it stays `PENDING_COLLECTION` until a later import supplies them. The raw report has no
-  way to represent a partial payment, a bounced check or a post-dated check that hasn't cleared yet (open
-  question 23) — those are no longer distinct import-time states; they all collapse to "not yet collected."
+These rules were derived by regenerating Finance's own `JUNE 2026` sheet from its `Page 1` (2026-12-01): 2,428 of its
+2,441 rows come out identical in every column. The other 13 are lines Finance edited by hand for credit memos.
+
+1. **CM rows** (OR No. starting "CM", credit memos) are not payments and are dropped. The line they apply to is
+   **flagged**: ERIC6 doesn't export the credited amount, so Finance reviews it and can override its Quantity / Amount
+   or exclude it (audited; kept with the upload). In June 2026 that's 195 lines, 39 of which Finance changed.
+2. **Quantity 0** lines (price-adjustment debit memos) are dropped.
+3. ERIC6 repeats an invoice line once per payment applied to it, and once per price list. Only the line's **latest
+   payment** is kept (on a tie, the first in file order); its OR/CR Date decides the report month. A line part-paid in
+   June and finished in July is in July's sheet.
+4. Rows are sorted by OR/CR Date, newest first, file order within a date.
+
+Columns: Item Number drops ERIC6's "-O" suffix and all-digit codes become numbers (`000000002350` → 2350). AS/SS/SM
+are Salesman split on "/" (untrimmed). Packaging/Volume replicate the sheet's `Sheet1` lookup and Volume formula, plus
+Finance's hand-entered volumes for 24X650ML, 24X250ML and 6X2KG. Official = ROUND(Amount × 1.12, 0) for OPC invoices,
+else " ". TP looks Customer Name up in the AGENT / TYPE list (Settings), else #N/A; that list is also printed down the
+AGENT / TYPE columns.
 
 ## 1. When commission is earned
 

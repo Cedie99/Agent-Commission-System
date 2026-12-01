@@ -1,6 +1,7 @@
 export * from './enums';
 export * from './money';
 export * from './packaging';
+export * from './collection-report';
 export * from './roles';
 export * from './settings';
 export * from './zod';
