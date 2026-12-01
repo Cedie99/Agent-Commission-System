@@ -1,25 +1,30 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/dm-sans';
 
-/* Dense finance-tool theme (shadcn-style tokens). */
+/* Dense finance-tool theme (shadcn-style tokens), in the login page's colors: brand green, gold, near-black on white. */
 @theme {
   --font-sans: 'DM Sans Variable', 'DM Sans', ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
   --font-mono: 'DM Sans Variable', 'DM Sans', ui-sans-serif, system-ui, sans-serif;
 
-  --color-background: #f6f7f9;
-  --color-foreground: #111827;
+  --color-background: #f6f7f6;
+  --color-foreground: #0a0a0a;
   --color-card: #ffffff;
-  --color-muted: #f1f3f6;
-  --color-muted-foreground: #6b7280;
-  --color-border: #e3e6eb;
-  --color-input: #d5d9e0;
-  --color-primary: #0f3d6e;
+  --color-muted: #f2f4f3;
+  --color-muted-foreground: #646a66;
+  --color-border: #e2e5e3;
+  --color-input: #d3d8d5;
+  --color-primary: #0e4d30;
   --color-primary-foreground: #ffffff;
-  --color-accent: #e8eef6;
+  --color-accent: #e8f1ec;
   --color-destructive: #b42318;
   --color-success: #067647;
   --color-warning: #b54708;
-  --color-ring: #3b6ea5;
+  /* A lighter brand green, so focus outlines stay visible on white. */
+  --color-ring: #2f7a55;
+  /* Brand, from the app icon (the login page uses the same green and gold). */
+  --color-brand: #0e4d30;
+  --color-brand-deep: #08301d;
+  --color-gold: #f5c518;
 
   --radius-sm: 4px;
   --radius-md: 6px;

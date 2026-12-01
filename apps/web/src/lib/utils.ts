@@ -10,15 +10,23 @@ export function plural(n: number, word: string) {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-/** 'AS_WEEKLY' → 'AS weekly', 'SP_MONTHLY' → 'SP monthly'. */
-export function runTypeLabel(t: string | null | undefined) {
-  return t === 'AS_WEEKLY' ? 'AS weekly' : t === 'SP_MONTHLY' ? 'SP monthly' : (t ?? '');
-}
-
 export function fmtDateTime(iso: string | null | undefined) {
   if (!iso) return '';
   const d = new Date(iso);
   return d.toLocaleString('en-PH', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+/** An ISO timestamp as 'just now', '5 min ago', '3 hours ago', 'yesterday' or '4 days ago'; older ones as a date. */
+export function timeAgo(iso: string, now = Date.now()) {
+  const mins = Math.floor((now - new Date(iso).getTime()) / 60_000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${plural(hours, 'hour')} ago`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days} days ago`;
+  return fmtDateTime(iso);
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -29,14 +37,6 @@ export function fmtDate(iso: string | null | undefined) {
   if (!iso) return '';
   const [y, m, d] = iso.slice(0, 10).split('-');
   return `${MONTHS[Number.parseInt(m!, 10) - 1]} ${d}, ${y}`;
-}
-
-/** Two 'YYYY-MM-DD' dates → 'Oct 5 – 11' or 'Sep 28 – Oct 4' (', 2026' appended when withYear). */
-export function fmtRange(start: string, end: string, withYear = false) {
-  const [, sm, sd] = start.split('-').map((p) => Number.parseInt(p, 10));
-  const [ey, em, ed] = end.split('-').map((p) => Number.parseInt(p, 10));
-  const range = sm === em ? `${MONTHS[sm! - 1]} ${sd} – ${ed}` : `${MONTHS[sm! - 1]} ${sd} – ${MONTHS[em! - 1]} ${ed}`;
-  return withYear ? `${range}, ${ey}` : range;
 }
 
 /** 'YYYY-MM' → 'October 2026' (or just 'October'). */

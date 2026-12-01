@@ -71,7 +71,7 @@ export type RateTableType = (typeof RATE_TABLE_TYPES)[number];
 export const RATE_KINDS = ['RATE', 'FORFEIT'] as const;
 export type RateKind = (typeof RATE_KINDS)[number];
 
-export const IMPORT_TYPES = ['SALES', 'COLLECTIONS'] as const;
+export const IMPORT_TYPES = ['SALES', 'COLLECTIONS', 'PRICELIST'] as const;
 export type ImportType = (typeof IMPORT_TYPES)[number];
 
 export const IMPORT_STATUSES = ['UPLOADED', 'VALIDATING', 'VALIDATED', 'FAILED', 'COMMITTED', 'DISCARDED'] as const;

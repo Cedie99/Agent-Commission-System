@@ -29,3 +29,17 @@ Finance/Sales answer, without changing code wherever possible.
 | 17 | **Missed recognitions:** if a line was recognized in a week that was never run, is it paid in a later run? | No. Only lines recognized inside the run's period are paid. Run the missed period | Engine `computeRun` |
 | 18 | **Who approves which run?** (SSD, VP, both?) | SSD, VP or Admin can approve; Finance submits and locks; the submitter can't approve | `PERMISSIONS` in `packages/shared/src/roles.ts` |
 | 19 | **Payee visibility for SM/NSM:** see the whole team's lines? | Payee roles see only their own lines | `isPayeeScoped` in `apps/api/src/compute-runs/transitions.ts` |
+
+## Raised by the ERIC6 price list import (also unanswered)
+
+The ERIC6 "Price List Item" export (Price List Items page) has 590 price lists. It is stored as
+imported in `ErpPriceListItem` and shown in Price List Items → Saved prices. Nothing reads it for
+commission yet.
+
+| # | Question | Current behaviour | Where |
+|---|---|---|---|
+| 20 | **Which ERIC6 price list is the SRP for a sale?** There are SRP lists per brand (PLATINUM SRP, COMET SRP, BAGANI SRP, CHEMICAL PRICELIST SRP), each with a "DRO" twin, and the twins don't always agree (the same item, unit and date can have two prices). What does "DRO" mean? Should Dealer (DL) and Distributor (DR) sales be compared with the DEALER / DISTRIBUTOR lists instead? What about the lists named after a customer, and the DRO lists with a percentage in their name? | The SRP still comes from the sales export, or else from Rates & Pricelists → Pricelists (SRP). A missing SRP is a `MISSING_PRICELIST_PRICE` exception | Would need a setting that picks the list (per brand, channel or customer) and an SRP lookup on `ErpPriceListItem` |
+| 21 | **Which unit of measure is an invoice line priced in?** ERIC6 prices an item per U/M, and 443 list + item pairs have more than one (e.g. BOX and BOTTLE). The sales export has no U/M column today, and the product master has one liters-per-unit. | Not used (see #20) | Sales import mapping (add a U/M field) and the SRP lookup |
+| 22 | **Are ERIC6 item numbers the product codes in the sales export?** Price list items look like `AA0000-O`; the dev seed uses LUB-0001 | Price list items aren't linked to Products | `ErpPriceListItem.itemCode` vs `Product.eric6Code` |
+| 23 | **What do Discount 1–3 and Price Break mean, and do they matter for commission?** In the current export they are all 0 / No | Stored, not used | `ErpPriceListItem` |
+| 24 | **Are ₱0.00 prices real?** 148 rows (143 in SPECIAL PRICELIST, 1 each in COMET SRP and DRO COMET SRP) | Imported with a warning | Price List Items preview |

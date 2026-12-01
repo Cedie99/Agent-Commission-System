@@ -62,17 +62,29 @@ pnpm --filter @ocs/api smoke   # end-to-end check against a running API on a fre
 
 Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@ocs.local`, `finance@ocs.local`,
 `ssd@ocs.local`, `vp@ocs.local`, `as1@ocs.local` (AS-001), `ss1@ocs.local` (SS-001, Sales team) and `rsr1@ocs.local`
-(RSR-001, RSR team). The last three only ever see their own commission.
+(RSR-001, RSR team). The last three have an empty dashboard for now (their menu: Dashboard, My weeks, Statements);
+`GET /my-commission` still returns only their own commission.
 
 ## Conventions
 
 - Shared enums live in `packages/shared/src/enums.ts` **and** `apps/api/prisma/schema.prisma`. `apps/api/test/enum-sync.test.ts` fails if they drift.
 - Roles and permissions: `PERMISSIONS` in `packages/shared/src/roles.ts`, used by `@RequirePermission()` in the API and by `can()` in the web nav.
-- Sign-in accounts: the Users page / `apps/api/src/users` (Admin only). Sales and RSR team accounts must be linked to a
+- Sign-in accounts: the Admin dashboard and the Users page (both use `components/app/user-dialogs.tsx`) / `apps/api/src/users` (Admin only). Sales and RSR team accounts must be linked to a
   person in People, and an Admin can't remove Admin from, or disable, their own account (`users/rules.ts`).
+- Colors: the web theme (`apps/web/src/index.css`) uses the login page's palette: brand green (`primary`, `brand`,
+  `brand-deep`), `gold` accents, near-black text. Use those tokens, not hex values; red/amber/green stay for status only.
 - Calendar dates are `'YYYY-MM-DD'` strings in the engine and on the wire, and `@db.Date` in the DB. Don't do timezone math.
 - After changing `packages/shared` or `packages/engine`, rebuild (`pnpm build:packages`), or keep `pnpm dev` running (tsup watch). The API consumes `dist/`.
 - Long work (import validation, run computation) runs in pg-boss jobs (`apps/api/src/jobs`). The UI polls status.
+- Imports: SALES and COLLECTIONS (Imports page) and PRICELIST (Price List Items page: the ERIC6 "Price List Item" .xlsm
+  export, two header rows, ~46,000 rows). Both pages share the preview and history in `components/app/import-review.tsx`.
+  Workbooks are streamed (`readWorkbookRows` in `imports/parse.ts`), falling back to ExcelJS's in-memory reader when a
+  file can't be streamed. Price list rows go to `ErpPriceListItem` with ERIC6's 5 decimal places (`Decimal(18,5)`, the
+  one exception to 4 dp). They are reference data only: the SRP still comes from `Pricelist` (open questions #20–#24).
+  Re-imports (`planPriceListRows`): an item already saved with a new effective date is UPDATED and added as a new
+  version (earlier versions are never overwritten); the same date with different values is UPDATED and replaces that
+  row; identical rows are skipped; items not saved yet are NEW.
+  Never commit a real ERIC6 export: they hold customer price lists and staff names.
 - When adding an engine rule: add tests first (including grace/edge cases), keep explanations agent-safe, and bump `ENGINE_VERSION`.
 
 ## Not built yet (stubs/placeholders)
@@ -82,4 +94,5 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - Ledgers (SalesBond, Penalty, TPArrangement, VouchFund: tables only)
 - Microsoft Entra SSO (TODOs in `common/auth.ts` and `auth.module.ts`)
 - SM/NSM team visibility
-- Self-service password change and "forgot password" (Admin resets passwords on the Users page)
+- A dashboard for Sales and RSR team members (theirs is empty for now; `GET /my-commission` and its tests remain)
+- Self-service password change and "forgot password" (Admin changes passwords from the Admin dashboard or the Users page)

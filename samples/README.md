@@ -6,6 +6,10 @@ mapping, not the code.
 
 Regenerate with `pnpm samples`. The codes match the dev seed (`pnpm db:seed`).
 
+`pricelist-template.{xlsx,csv}` follows the real ERIC6 "Price List Item" export layout: row 1 holds ERIC6's
+field IDs (PriceListId, ItemId…), row 2 the labels, data from row 3. The price lists are invented. Import it with
+**Price List Items → Import price list items**. It is not used by the commission run below.
+
 ## Expected result: AS_WEEKLY run for 2026-10-05 → 2026-10-11 (developer-computed)
 
 | Invoice | What it shows | Status | Volume | Price |

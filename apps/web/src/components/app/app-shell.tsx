@@ -4,7 +4,6 @@ import {
   BookOpen,
   Calculator,
   ChevronRight,
-  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   List,
@@ -12,6 +11,7 @@ import {
   Package,
   Percent,
   Settings,
+  Tags,
   TriangleAlert,
   Upload,
   Users,
@@ -50,6 +50,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Data',
     items: [
       { to: '/imports', label: 'Imports', icon: Upload, perm: 'imports:read' },
+      { to: '/price-list-items', label: 'Price List Items', icon: Tags, perm: 'imports:read' },
       { to: '/customers', label: 'Customers', icon: Building2, perm: 'customers:read' },
       { to: '/products', label: 'Products', icon: Package, perm: 'customers:read' },
       { to: '/people', label: 'People', icon: Users, perm: 'people:read' },
@@ -83,6 +84,7 @@ export function requiredPermission(pathname: string): Permission | null {
 const CRUMBS: Record<string, string> = {
   '': 'Dashboard',
   imports: 'Imports',
+  'price-list-items': 'Price List Items',
   customers: 'Customers',
   products: 'Products',
   people: 'People',
@@ -129,12 +131,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex h-full">
-      <aside className="hidden w-52 shrink-0 flex-col border-r border-border bg-card md:flex">
-        <div className="flex h-11 items-center gap-2 border-b border-border px-3">
-          <FileSpreadsheet className="size-4 text-primary" />
+      {/* The login page's brand panel: deep green, white text, gold for the page you're on. */}
+      <aside className="hidden w-52 shrink-0 flex-col bg-linear-to-b from-brand to-brand-deep text-white md:flex">
+        <div className="flex h-11 items-center gap-2 border-b border-white/10 px-3">
+          <img src="/favicon-512.png" alt="" className="size-6 rounded-md ring-1 ring-white/15" />
           <div className="leading-tight">
-            <div className="text-[13px] font-semibold">Commissions</div>
-            <div className="text-[10px] text-muted-foreground">Oracle Petroleum</div>
+            <div className="text-[13px] font-semibold">Oracle Petroleum</div>
+            <div className="text-[10px] text-white/55">Commission System</div>
           </div>
         </div>
         <nav className="flex-1 overflow-y-auto px-2 py-2">
@@ -143,17 +146,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             if (!items.length) return null;
             return (
               <div key={s.section} className="mb-3">
-                <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
                   {/* Finance sees Settings here too; "Admin" is only the heading for actual admins. */}
                   {s.section === 'Admin' && !can('users:read') ? 'Setup' : s.section}
                 </div>
                 {items.map((i) => {
                   const active = i.to === '/' ? pathname === '/' : pathname.startsWith(i.to);
                   return (
-                    <Link key={i.to} to={i.to} className={cn('flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] hover:bg-accent', active && 'bg-accent font-medium text-primary')}>
-                      <i.icon className="size-3.5" />
+                    <Link
+                      key={i.to}
+                      to={i.to}
+                      className={cn(
+                        'relative flex items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-white/75 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold/70',
+                        active && 'bg-white/10 font-medium text-white before:absolute before:inset-y-1.5 before:left-0 before:w-[3px] before:rounded-full before:bg-gold',
+                      )}
+                    >
+                      <i.icon className={cn('size-3.5', active && 'text-gold')} />
                       {i.label}
-                      {i.tag && <span className="ml-auto text-[10px] font-normal text-muted-foreground">{i.tag}</span>}
+                      {i.tag && <span className="ml-auto text-[10px] font-normal text-white/45">{i.tag}</span>}
                     </Link>
                   );
                 })}
