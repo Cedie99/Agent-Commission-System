@@ -12,13 +12,10 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
-import { Route as AppCustomersRouteImport } from './routes/_app/customers'
 import { Route as AppExceptionsRouteImport } from './routes/_app/exceptions'
 import { Route as AppImportsRouteImport } from './routes/_app/imports'
 import { Route as AppLedgersRouteImport } from './routes/_app/ledgers'
-import { Route as AppPeopleRouteImport } from './routes/_app/people'
 import { Route as AppPriceListItemsRouteImport } from './routes/_app/price-list-items'
-import { Route as AppProductsRouteImport } from './routes/_app/products'
 import { Route as AppRatesRouteImport } from './routes/_app/rates'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppStatementsRouteImport } from './routes/_app/statements'
@@ -40,11 +37,6 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
-const AppCustomersRoute = AppCustomersRouteImport.update({
-  id: '/customers',
-  path: '/customers',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppExceptionsRoute = AppExceptionsRouteImport.update({
   id: '/exceptions',
   path: '/exceptions',
@@ -60,19 +52,9 @@ const AppLedgersRoute = AppLedgersRouteImport.update({
   path: '/ledgers',
   getParentRoute: () => AppRoute,
 } as any)
-const AppPeopleRoute = AppPeopleRouteImport.update({
-  id: '/people',
-  path: '/people',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppPriceListItemsRoute = AppPriceListItemsRouteImport.update({
   id: '/price-list-items',
   path: '/price-list-items',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppProductsRoute = AppProductsRouteImport.update({
-  id: '/products',
-  path: '/products',
   getParentRoute: () => AppRoute,
 } as any)
 const AppRatesRoute = AppRatesRouteImport.update({
@@ -109,13 +91,10 @@ const AppRunsRunIdRoute = AppRunsRunIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
-  '/customers': typeof AppCustomersRoute
   '/exceptions': typeof AppExceptionsRoute
   '/imports': typeof AppImportsRoute
   '/ledgers': typeof AppLedgersRoute
-  '/people': typeof AppPeopleRoute
   '/price-list-items': typeof AppPriceListItemsRoute
-  '/products': typeof AppProductsRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
   '/statements': typeof AppStatementsRoute
@@ -125,13 +104,10 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
-  '/customers': typeof AppCustomersRoute
   '/exceptions': typeof AppExceptionsRoute
   '/imports': typeof AppImportsRoute
   '/ledgers': typeof AppLedgersRoute
-  '/people': typeof AppPeopleRoute
   '/price-list-items': typeof AppPriceListItemsRoute
-  '/products': typeof AppProductsRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
   '/statements': typeof AppStatementsRoute
@@ -144,13 +120,10 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
-  '/_app/customers': typeof AppCustomersRoute
   '/_app/exceptions': typeof AppExceptionsRoute
   '/_app/imports': typeof AppImportsRoute
   '/_app/ledgers': typeof AppLedgersRoute
-  '/_app/people': typeof AppPeopleRoute
   '/_app/price-list-items': typeof AppPriceListItemsRoute
-  '/_app/products': typeof AppProductsRoute
   '/_app/rates': typeof AppRatesRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/statements': typeof AppStatementsRoute
@@ -164,13 +137,10 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
-    | '/customers'
     | '/exceptions'
     | '/imports'
     | '/ledgers'
-    | '/people'
     | '/price-list-items'
-    | '/products'
     | '/rates'
     | '/settings'
     | '/statements'
@@ -180,13 +150,10 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
-    | '/customers'
     | '/exceptions'
     | '/imports'
     | '/ledgers'
-    | '/people'
     | '/price-list-items'
-    | '/products'
     | '/rates'
     | '/settings'
     | '/statements'
@@ -198,13 +165,10 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_app'
     | '/login'
-    | '/_app/customers'
     | '/_app/exceptions'
     | '/_app/imports'
     | '/_app/ledgers'
-    | '/_app/people'
     | '/_app/price-list-items'
-    | '/_app/products'
     | '/_app/rates'
     | '/_app/settings'
     | '/_app/statements'
@@ -242,13 +206,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/customers': {
-      id: '/_app/customers'
-      path: '/customers'
-      fullPath: '/customers'
-      preLoaderRoute: typeof AppCustomersRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/exceptions': {
       id: '/_app/exceptions'
       path: '/exceptions'
@@ -270,25 +227,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppLedgersRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/people': {
-      id: '/_app/people'
-      path: '/people'
-      fullPath: '/people'
-      preLoaderRoute: typeof AppPeopleRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/price-list-items': {
       id: '/_app/price-list-items'
       path: '/price-list-items'
       fullPath: '/price-list-items'
       preLoaderRoute: typeof AppPriceListItemsRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/products': {
-      id: '/_app/products'
-      path: '/products'
-      fullPath: '/products'
-      preLoaderRoute: typeof AppProductsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/rates': {
@@ -337,13 +280,10 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
-  AppCustomersRoute: typeof AppCustomersRoute
   AppExceptionsRoute: typeof AppExceptionsRoute
   AppImportsRoute: typeof AppImportsRoute
   AppLedgersRoute: typeof AppLedgersRoute
-  AppPeopleRoute: typeof AppPeopleRoute
   AppPriceListItemsRoute: typeof AppPriceListItemsRoute
-  AppProductsRoute: typeof AppProductsRoute
   AppRatesRoute: typeof AppRatesRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppStatementsRoute: typeof AppStatementsRoute
@@ -354,13 +294,10 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
-  AppCustomersRoute: AppCustomersRoute,
   AppExceptionsRoute: AppExceptionsRoute,
   AppImportsRoute: AppImportsRoute,
   AppLedgersRoute: AppLedgersRoute,
-  AppPeopleRoute: AppPeopleRoute,
   AppPriceListItemsRoute: AppPriceListItemsRoute,
-  AppProductsRoute: AppProductsRoute,
   AppRatesRoute: AppRatesRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppStatementsRoute: AppStatementsRoute,

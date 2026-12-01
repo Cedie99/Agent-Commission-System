@@ -13,7 +13,7 @@ Step-by-step guide for the AS_WEEKLY flow, using the sample files in `samples/`.
    **New** (item not saved yet), **Updated** (an item already saved whose price or details changed; "What changes"
    shows old → new) or **Already imported** (no change, skipped). A new price is added from its effective date and
    the earlier price is kept. You can see them in its **Saved prices** tab.
-   They are reference data: commissions don't use them yet (open question #20).
+   They are reference data: commissions don't use them yet (open question #24).
 
 ## Step 2: Create a compute run
 

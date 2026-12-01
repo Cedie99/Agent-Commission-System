@@ -6,21 +6,21 @@ import { D, sum, type AdminRunView, type RunStatus } from '@ocs/shared';
 import { monthOf } from '../my-commission/summary';
 
 /** Every status before LOCKED: someone (or the job worker) still has to act. */
-export const NEEDS_ACTION: readonly RunStatus[] = ['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT', 'SUBMITTED', 'APPROVED'];
-const FINAL: readonly RunStatus[] = ['APPROVED', 'LOCKED'];
-const IN_PROGRESS: readonly RunStatus[] = ['DRAFT', 'SUBMITTED'];
+export const NEEDS_ACTION: readonly RunStatus[] = ['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT'];
+const FINAL: readonly RunStatus[] = ['LOCKED'];
+const IN_PROGRESS: readonly RunStatus[] = ['DRAFT'];
 
 const totalOf = (runs: AdminRunView[]) => sum(runs.map((r) => D(r.grandTotal ?? '0'))).toFixed(2);
 
-/** Commission of all payees in the month: final (approved or locked) and still in progress (draft or submitted). */
+/** Commission of all payees in the month: final (locked) and still in progress (draft, not yet finalized). */
 export function commissionForMonth(month: string, runs: AdminRunView[]) {
   const inMonth = runs.filter((r) => monthOf(r.periodStart, r.periodEnd) === month);
-  const approved = inMonth.filter((r) => FINAL.includes(r.status));
+  const locked = inMonth.filter((r) => FINAL.includes(r.status));
   const inProgress = inMonth.filter((r) => IN_PROGRESS.includes(r.status));
-  return { approved: totalOf(approved), approvedRuns: approved.length, inProgress: totalOf(inProgress), inProgressRuns: inProgress.length };
+  return { locked: totalOf(locked), lockedRuns: locked.length, inProgress: totalOf(inProgress), inProgressRuns: inProgress.length };
 }
 
-/** The month of the latest approved or locked run, so the dashboard opens where the money is. */
+/** The month of the latest locked run, so the dashboard opens where the money is. */
 export function latestApprovedMonth(runs: AdminRunView[]): string | null {
   const latest = runs.filter((r) => FINAL.includes(r.status)).sort((a, b) => b.periodEnd.localeCompare(a.periodEnd))[0];
   return latest ? monthOf(latest.periodStart, latest.periodEnd) : null;

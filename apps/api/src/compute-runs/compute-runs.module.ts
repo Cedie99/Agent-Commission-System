@@ -2,8 +2,10 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
+  HttpCode,
   HttpException,
   Injectable,
   Logger,
@@ -93,6 +95,24 @@ export class ComputeRunsService implements OnModuleInit {
     return this.get(id, user);
   }
 
+  /**
+   * Removes the run and its result lines/components/exceptions, including LOCKED runs — there's no
+   * DB-level guard against this (removed on purpose). The audit log records that the delete happened
+   * and the run's last known totals, but the line-level detail is gone once this runs.
+   */
+  async delete(id: string, user: RequestUser) {
+    const run = await this.prisma.computeRun.findUnique({ where: { id } });
+    if (!run) throw new NotFoundException();
+    await this.prisma.computeRun.delete({ where: { id } });
+    await this.audit.log({
+      userId: user.id,
+      action: 'run.delete',
+      entity: 'ComputeRun',
+      entityId: id,
+      before: { runType: run.runType, periodStart: run.periodStart, periodEnd: run.periodEnd, status: run.status, totals: run.totals },
+    });
+  }
+
   /** Background job: resolve RuleSet → load data → engine → persist. */
   async compute(runId: string) {
     const run = await this.prisma.computeRun.findUnique({ where: { id: runId } });
@@ -108,7 +128,7 @@ export class ComputeRunsService implements OnModuleInit {
       const invoiceNos = [...new Set(lineRows.map((l) => l.invoiceNo))];
       const collRows = invoiceNos.length ? await this.prisma.collection.findMany({ where: { invoiceNo: { in: invoiceNos } } }) : [];
       const paidRows = await this.prisma.computeResultLine.findMany({
-        where: { status: 'COMPUTED', run: { runType: run.runType, status: { in: ['APPROVED', 'LOCKED'] }, id: { not: runId } } },
+        where: { status: 'COMPUTED', run: { runType: run.runType, status: 'LOCKED', id: { not: runId } } },
         select: { invoiceNo: true, lineNo: true },
       });
 
@@ -215,33 +235,29 @@ export class ComputeRunsService implements OnModuleInit {
   async transition(id: string, dto: TransitionRunDto, user: RequestUser) {
     const run = await this.prisma.computeRun.findUnique({ where: { id } });
     if (!run) throw new NotFoundException();
-    const check = checkTransition({ status: run.status as RunStatus, submittedById: run.submittedById }, dto.to, user);
+    const check = checkTransition({ status: run.status as RunStatus }, dto.to, user);
     if (!check.ok) throw new HttpException(check.reason, check.status);
 
-    if (dto.to === 'SUBMITTED') {
-      // Double-pay guard: no COMPUTED line here may already be COMPUTED in another active run of this type.
+    if (dto.to === 'LOCKED') {
+      // Double-pay guard: no COMPUTED line here may already be COMPUTED in another LOCKED run of this type.
       const clash = await this.prisma.$queryRaw<{ invoiceNo: string; lineNo: number; otherRun: string; otherStatus: string }[]>`
         SELECT a."invoiceNo", a."lineNo", b."runId" AS "otherRun", r.status::text AS "otherStatus"
           FROM "ComputeResultLine" a
           JOIN "ComputeResultLine" b ON b."salesInvoiceLineId" = a."salesInvoiceLineId" AND b."runId" <> a."runId" AND b.status = 'COMPUTED'
           JOIN "ComputeRun" r ON r.id = b."runId"
          WHERE a."runId" = ${id}::uuid AND a.status = 'COMPUTED'
-           AND r."runType"::text = ${run.runType} AND r.status IN ('SUBMITTED','APPROVED','LOCKED')
+           AND r."runType"::text = ${run.runType} AND r.status = 'LOCKED'
          LIMIT 20`;
       if (clash.length) {
         throw new ConflictException({
-          message: `${clash.length}+ line(s) are already in another submitted/approved/locked run. Recompute this run or return the other run first.`,
+          message: `${clash.length}+ line(s) are already paid in another locked run. Recompute this run first.`,
           lines: clash,
         });
       }
     }
 
     const now = new Date();
-    const data: Prisma.ComputeRunUpdateInput = { status: dto.to };
-    if (dto.to === 'SUBMITTED') Object.assign(data, { submittedById: user.id, submittedAt: now });
-    if (dto.to === 'APPROVED') Object.assign(data, { approvedById: user.id, approvedAt: now });
-    if (dto.to === 'LOCKED') Object.assign(data, { lockedById: user.id, lockedAt: now });
-    if (dto.to === 'DRAFT') Object.assign(data, { submittedById: null, submittedAt: null });
+    const data: Prisma.ComputeRunUpdateInput = { status: dto.to, lockedById: user.id, lockedAt: now };
     await this.prisma.$transaction(async (tx) => {
       // Optimistic check: status unchanged since we read it.
       const n = await tx.computeRun.updateMany({ where: { id, status: run.status }, data: data as Prisma.ComputeRunUpdateManyMutationInput });
@@ -281,7 +297,7 @@ export class ComputeRunsService implements OnModuleInit {
       const n = (s: string) => counts.find((c) => c.status === s)?._count._all ?? 0;
       view.totals = { ...view.totals, computed: n('COMPUTED'), pending: n('PENDING_COLLECTION'), exceptions: n('EXCEPTION') };
     }
-    return { ...view, allowedTransitions: allowedTransitions({ status: r.status as RunStatus, submittedById: r.submittedById }, user) };
+    return { ...view, allowedTransitions: allowedTransitions({ status: r.status as RunStatus }, user) };
   }
 
   async results(id: string, q: ResultsQuery, user: RequestUser) {
@@ -326,7 +342,7 @@ export class ComputeRunsService implements OnModuleInit {
   // ───────── views ─────────
 
   private assertVisible(status: RunStatus, user: RequestUser) {
-    if (isPayeeScoped(user.roles) && !PAYEE_VISIBLE_STATUSES.includes(status)) throw new ForbiddenException('Run not yet approved');
+    if (isPayeeScoped(user.roles) && !PAYEE_VISIBLE_STATUSES.includes(status)) throw new ForbiddenException('Run not yet locked');
   }
 
   private runView(r: Prisma.ComputeRunGetPayload<object>, emails: Map<string, string>, user: RequestUser, withSnapshot: boolean): ComputeRunView {
@@ -348,8 +364,6 @@ export class ComputeRunsService implements OnModuleInit {
       error: r.error,
       createdBy: emails.get(r.createdById) ?? r.createdById,
       createdAt: r.createdAt.toISOString(),
-      submittedAt: r.submittedAt?.toISOString() ?? null,
-      approvedAt: r.approvedAt?.toISOString() ?? null,
       lockedAt: r.lockedAt?.toISOString() ?? null,
       notes: r.notes,
       // CONFIDENTIAL — stripped by RedactionInterceptor for non-Finance roles.
@@ -447,6 +461,13 @@ export class ComputeRunsController {
   @RequirePermission('runs:read')
   transition(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(TransitionRunDto)) dto: TransitionRunDto, @CurrentUser() u: RequestUser) {
     return this.svc.transition(id, dto, u);
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @RequirePermission('runs:create')
+  delete(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+    return this.svc.delete(id, u);
   }
 }
 

@@ -1,32 +1,30 @@
-# Sample ERIC6-style files
+# Sample files
 
-**These are not real ERIC6 exports.** We don't have the real exports yet. The column headers here match the
-**default import mapping** (Settings → Import column mappings). When the real ERIC6 reports arrive, change the
-mapping, not the code.
+**Made up, not real ERIC6 data** (except the `eric6-raw-report-*` excerpts). Regenerate with `pnpm samples`.
 
-Regenerate with `pnpm samples`. The codes match the dev seed (`pnpm db:seed`).
+## `DEPOSIT COLLECTION FOR OCTOBER 2026 (SAMPLE).xlsx` / `.csv`
 
-`pricelist-template.{xlsx,csv}` follows the real ERIC6 "Price List Item" export layout: row 1 holds ERIC6's
-field IDs (PriceListId, ItemId…), row 2 the labels, data from row 3. The price lists are invented. Import it with
-**Price List Items → Import price list items**. It is not used by the commission run below.
+A raw ERIC6 deposit collection report in the exact `Page 1` format. Each row exercises one report rule
+(docs/commission-rules.md, "Import: the deposit collection report"); `pnpm --filter @ocs/api smoke` checks it.
 
-## Expected result: AS_WEEKLY run for 2026-10-05 → 2026-10-11 (developer-computed)
+Expected **OCTOBER 2026** sheet (5 rows, newest OR/CR Date first):
 
-| Invoice | What it shows | Status | Volume | Price |
-|---|---|---|---|---|
-| SI-1001 #1 | EU, 30d, two checks, last cleared 10-06 (35 d), sold above SRP | COMPUTED · 30 days · Std | 900 L × 3.50 = 3,150.00 | 50 × 50 × 80% = 2,000.00 |
-| SI-1001 #2 | Same invoice, sold below SRP | COMPUTED · 30 days · Non-Std | 400 L × 1.50 = 600.00 | — |
-| SI-1002 | DL, 60d, collected day 67 | COMPUTED · 60 days · Std | 1,000 L × 3.00 = 3,000.00 | — |
-| SI-1003 | DR, stated 30d, collected day 99 (AS-002) | COMPUTED · 90 days · Std | 2,000 L × 1.25 = 2,500.00 | — |
-| SI-1004 | RM, COD (always Non-Std) | COMPUTED · COD · Non-Std | 2,000 L × 1.00 = 2,000.00 | — |
-| SI-1005 | EU Std 120d, collected day 161 | **EXCEPTION** `UNDEFINED_RATE` | — | — |
-| SI-1006 | Half collected | PENDING_COLLECTION | — | — |
-| SI-1007 | TB, last check 10-10 (39 d) (AS-002) | COMPUTED · 30 days · Std | 400 L × 1.75 = 700.00 | — (EU only) |
-| SI-1008 | Stated 30d, collected day **42** | COMPUTED · 30 days | 100 L × 3.50 = 350.00 | — |
-| SI-1009 | Stated 30d, collected day **43** | COMPUTED · 60 days | 100 L × 3.00 = 300.00 | — |
-| SI-1010 | Product has no SRP | **EXCEPTION** `MISSING_PRICELIST_PRICE` | — | — |
-| SI-1011 | PDC not cleared | PENDING_COLLECTION | — | — |
-| SI-1012 | Bounced check | PENDING_COLLECTION | — | — |
+| Invoice No. | Why it's there / what it shows |
+|---|---|
+| DC0000009003 | Item 000000002350 → 2350; 12X1.1L × 10 = 132.00; **flagged**: credit memo CM0000020001 |
+| OPC000009007 | No packaging → Volume 0; Official 1,500 × 1.12 = 1,680; TP if ZETA HAULERS INC. is on the AGENT list |
+| OPC000009002 | Part-paid in September, finished 10-12 → only the October payment; Official 45,248 |
+| DC0000009001 | Repeated under two price lists → one row, the first (DRO PLATINUM DEALER) |
+| DMY000009006 | 24X650ML × 19 = 296.40 (Finance's hand-entered volume) |
 
-**Totals:** AS-001 ₱11,400.00 · AS-002 ₱3,200.00 · **₱14,600.00** (Volume ₱12,600.00 + Price ₱2,000.00).
-`pnpm --filter @ocs/api smoke` checks these against a running API.
+Left out: the CM row, the quantity-0 debit memo DM0000009005, DC0000009004 (finished in November → NOVEMBER 2026), and
+DC0000008990 (SEPTEMBER 2026). Totals: Amount 100,866.00 · Volume 852.40 · Official 46,928.00.
+
+## `pricelist-template.xlsx` / `.csv`
+
+Follows the real ERIC6 "Price List Item" export layout: row 1 holds ERIC6's field IDs (PriceListId, ItemId…), row 2
+the labels, data from row 3. The price lists are invented. Import it with **Price List Items → Import price list items**.
+
+## `eric6-raw-report-*.csv`
+
+Excerpts of a real `Page 1` export, kept from earlier work. They upload as-is.

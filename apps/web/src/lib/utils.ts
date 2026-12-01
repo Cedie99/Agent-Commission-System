@@ -32,10 +32,13 @@ export function timeAgo(iso: string, now = Date.now()) {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-/** 'YYYY-MM-DD' → 'Oct 05, 2026' without timezone shifts. */
+/** 'YYYY-MM-DD' → 'Oct 05, 2026' without timezone shifts. Non-ISO input (e.g. an unresolved
+ * import row's raw cell value) is shown as-is instead of producing "undefined undefined, …". */
 export function fmtDate(iso: string | null | undefined) {
   if (!iso) return '';
-  const [y, m, d] = iso.slice(0, 10).split('-');
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!match) return iso;
+  const [, y, m, d] = match;
   return `${MONTHS[Number.parseInt(m!, 10) - 1]} ${d}, ${y}`;
 }
 

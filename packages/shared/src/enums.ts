@@ -1,12 +1,13 @@
 /** Domain enums. Keep in sync with apps/api/prisma/schema.prisma (a test checks this). */
 
-export const CHANNELS = ['EU', 'DL', 'DR', 'TB', 'RM'] as const;
+export const CHANNELS = ['EU', 'DL', 'DR', 'TB', 'PL', 'RM'] as const;
 export type Channel = (typeof CHANNELS)[number];
 export const CHANNEL_LABELS: Record<Channel, string> = {
   EU: 'End-User',
   DL: 'Dealer',
   DR: 'Distributor',
   TB: 'Toll-Blending',
+  PL: 'Private Label',
   RM: 'Raw Material',
 };
 
@@ -83,7 +84,7 @@ export type CollectionStatus = (typeof COLLECTION_STATUSES)[number];
 export const RUN_TYPES = ['AS_WEEKLY', 'SP_MONTHLY'] as const;
 export type RunType = (typeof RUN_TYPES)[number];
 
-export const RUN_STATUSES = ['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT', 'SUBMITTED', 'APPROVED', 'LOCKED'] as const;
+export const RUN_STATUSES = ['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT', 'LOCKED'] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export const RESULT_STATUSES = ['PENDING_COLLECTION', 'COMPUTED', 'EXCEPTION'] as const;

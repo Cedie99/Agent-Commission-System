@@ -14,7 +14,10 @@ export type TermBucketResult =
  * CONFIDENTIAL: grace must not leak into agent-facing text. Callers put grace reasoning
  * only in internalNotes.
  */
-export function resolveTermBucket(config: Pick<EngineConfig, 'graceDays' | 'buckets' | 'statedTermMap'>, statedTermDays: number, actualDays: number): TermBucketResult {
+export function resolveTermBucket(config: Pick<EngineConfig, 'graceDays' | 'buckets' | 'statedTermMap'>, statedTermDays: number | null, actualDays: number): TermBucketResult {
+  if (statedTermDays === null) {
+    return { ok: false, code: 'UNMAPPED_STATED_TERM', message: 'No stated payment term was provided for this invoice line' };
+  }
   const statedBucket = config.statedTermMap[String(statedTermDays)];
   if (!statedBucket) {
     return {

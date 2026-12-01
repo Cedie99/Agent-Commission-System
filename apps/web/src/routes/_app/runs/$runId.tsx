@@ -1,7 +1,7 @@
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { ArrowLeft, RefreshCw, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { formatDecimal, formatPercent, formatRate, TERM_BUCKETS, type ComputeRunView, type ResultLineView, type RunStatus } from '@ocs/shared';
 import { bucketLabel, Peso, Qty, StatusBadge } from '@/components/app/format';
@@ -20,6 +20,7 @@ type RunDetail = ComputeRunView & { allowedTransitions: { to: RunStatus; label: 
 function RunDetailPage() {
   const { runId } = Route.useParams();
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const run = useQuery({
     queryKey: ['run', runId],
     queryFn: () => api<RunDetail>(`/compute-runs/${runId}`),
@@ -48,6 +49,13 @@ function RunDetailPage() {
   const recompute = useMutation({
     mutationFn: () => api(`/compute-runs/${runId}/recompute`, { method: 'POST' }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['run', runId] }),
+  });
+  const deleteRun = useMutation({
+    mutationFn: () => api(`/compute-runs/${runId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['runs'] });
+      void navigate({ to: '/runs' });
+    },
   });
 
   const r = run.data;
@@ -123,10 +131,26 @@ function RunDetailPage() {
                 {tr.label}
               </Button>
             ))}
+            {can('runs:create') && (
+              <Button
+                variant="outline"
+                className="text-destructive"
+                onClick={() =>
+                  window.confirm(
+                    r.status === 'LOCKED'
+                      ? 'Delete this LOCKED run permanently? This is the final, audited payout record — deleting it removes every result line and commission component. This cannot be undone.'
+                      : 'Delete this run permanently? This cannot be undone.',
+                  ) && deleteRun.mutate()
+                }
+                disabled={deleteRun.isPending}
+              >
+                <Trash2 /> Delete
+              </Button>
+            )}
           </>
         }
       />
-      {(transition.error || recompute.error) && <Alert className="mb-3">{(transition.error ?? recompute.error)!.message}</Alert>}
+      {(transition.error || recompute.error || deleteRun.error) && <Alert className="mb-3">{(transition.error ?? recompute.error ?? deleteRun.error)!.message}</Alert>}
       {r.status === 'FAILED' && <Alert className="mb-3">Computation failed: {r.error}</Alert>}
       {!ready && <Alert tone="info" className="mb-3">Computing… this page refreshes automatically.</Alert>}
 

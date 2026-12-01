@@ -3,7 +3,9 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Injectable,
   Logger,
   Module,
@@ -11,6 +13,7 @@ import {
   type OnModuleInit,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   Res,
@@ -19,32 +22,51 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Prisma, type ImportType } from '@prisma/client';
-import { CreateImportDto, ImportMappingConfig, type CollectionRow, type ImportBatchView, type ImportRowError } from '@ocs/shared';
+import {
+  AdjustReportLineDto,
+  CreateImportDto,
+  D,
+  ImportMappingConfig,
+  mapRawReportHeaders,
+  parseRawReportRow,
+  RAW_REPORT_HEADERS,
+  reportCells,
+  reportMonthFromFileName,
+  ReportQuery,
+  reportSheetName,
+  selectReportLines,
+  sum,
+  type CreditMemoRef,
+  type ImportBatchView,
+  type ImportRowError,
+  type RawReportHeader,
+  type RawReportLine,
+  type ReportAgent,
+  type ReportRowView,
+  type ReportSelectionStats,
+  type ReportView,
+} from '@ocs/shared';
 import ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
-import { dateFromIso, dateFromIsoOrNull, isoDate, toPrisma, toPrismaOrNull } from '../common/convert';
+import { dateFromIso, isoDate, toPrisma, toPrismaOrNull } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { JobsService, QUEUES } from '../jobs/jobs.service';
 import {
-  collectionKey,
   duplicatesWithinFile,
   mapHeaders,
   planPriceListRows,
   priceListKey,
+  readRawReportSheet,
   readSheet,
-  resolveSalesRow,
-  salesKey,
   stagePriceListRow,
   validateRows,
-  type ResolvedSalesLine,
-  type SalesRefs,
   type SavedPriceListRow,
   type StagedPriceListRow,
 } from './parse';
@@ -55,6 +77,7 @@ interface PriceListCommit {
   updated: number;
   changes: { row: string; change: string }[];
 }
+import { reportWorkbook } from './report-export';
 
 const UPLOAD_DIR = resolve(process.env.UPLOAD_DIR ?? './uploads');
 const MAX_MB = Number.parseInt(process.env.MAX_UPLOAD_MB ?? '20', 10);
@@ -65,6 +88,8 @@ const RowsQuery = z.object({
   /** new / updated: price list rows only (see planPriceListRows). */
   filter: z.enum(['all', 'errors', 'duplicates', 'valid', 'new', 'updated']).default('all'),
 });
+
+type ReportLineRecord = Prisma.CollectionReportLineGetPayload<object>;
 
 @Injectable()
 export class ImportsService implements OnModuleInit {
@@ -81,29 +106,122 @@ export class ImportsService implements OnModuleInit {
     void this.jobs.work<{ batchId: string }>(QUEUES.IMPORT_VALIDATE, ({ batchId }) => this.validate(batchId));
   }
 
+  /**
+   * COLLECTIONS (the default): the raw ERIC6 deposit collection report, fixed format, no mapping.
+   * PRICELIST: the ERIC6 "Price List Item" export, read through its column mapping. SALES is retired.
+   */
   async upload(file: Express.Multer.File | undefined, dto: z.infer<typeof CreateImportDto>, user: RequestUser) {
     if (!file) throw new BadRequestException('No file uploaded (field "file")');
     // .xlsm is read as a plain workbook (ERIC6 exports price lists as .xlsm); macros are never run.
     if (!/\.(xlsx|xlsm|csv)$/i.test(file.originalname)) throw new BadRequestException('Only .xlsx, .xlsm and .csv files are supported');
-    const mapping = dto.mappingId
-      ? await this.prisma.importMapping.findUnique({ where: { id: dto.mappingId } })
-      : await this.prisma.importMapping.findFirst({ where: { importType: dto.type, isDefault: true } });
-    if (!mapping || mapping.importType !== dto.type) throw new BadRequestException(`No ${dto.type} column mapping configured`);
-
+    if (dto.type === 'SALES') throw new BadRequestException('Sales import is retired — upload the ERIC6 deposit collection report instead');
+    let mappingId: string | null = null;
+    if (dto.type === 'PRICELIST') {
+      const mapping = dto.mappingId
+        ? await this.prisma.importMapping.findUnique({ where: { id: dto.mappingId } })
+        : await this.prisma.importMapping.findFirst({ where: { importType: dto.type, isDefault: true } });
+      if (!mapping || mapping.importType !== dto.type) throw new BadRequestException(`No ${dto.type} column mapping configured`);
+      mappingId = mapping.id;
+    }
     const fileHash = createHash('sha256').update(file.buffer).digest('hex');
     const storedPath = join(UPLOAD_DIR, `${randomUUID()}-${basename(file.originalname).replace(/[^\w.-]/g, '_')}`);
     await writeFile(storedPath, file.buffer);
     const batch = await this.prisma.importBatch.create({
-      data: { type: dto.type, fileName: file.originalname, fileHash, storedPath, mappingId: mapping.id, uploadedById: user.id },
+      data: { type: dto.type, fileName: file.originalname, fileHash, storedPath, mappingId, uploadedById: user.id },
     });
     await this.jobs.send(QUEUES.IMPORT_VALIDATE, { batchId: batch.id });
     return this.view(batch.id);
   }
 
-  /** Background job: parse, map, validate, resolve references, detect duplicates, stage rows. */
+  /**
+   * Background job: read the raw ERIC6 report, stage every row (for the raw view and the error report),
+   * then generate the report lines for every month in the file at once (collection-report.ts rules 1–3).
+   */
   async validate(batchId: string) {
     const batch = await this.prisma.importBatch.findUniqueOrThrow({ where: { id: batchId }, include: { mapping: true } });
     if (batch.status !== 'UPLOADED') return;
+    if (batch.type === 'PRICELIST') return this.validatePriceList(batch);
+    await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
+    const fileErrors: ImportRowError[] = [];
+    try {
+      const sheet = await readRawReportSheet(await readFile(batch.storedPath), batch.fileName);
+      const { index, missing } = mapRawReportHeaders(sheet.headers);
+      if (missing.length) {
+        fileErrors.push({
+          rowNo: 1,
+          message: `This isn't the ERIC6 deposit collection report${sheet.sheetName ? ` (read sheet "${sheet.sheetName}")` : ''}. Missing columns: ${missing.join(', ')}. Found: ${sheet.headers.filter(Boolean).join(', ') || 'none'}`,
+        });
+        return await this.finish(batchId, { status: 'FAILED', rowCount: sheet.rows.length, fileErrors });
+      }
+      const prior = await this.prisma.importBatch.findFirst({ where: { fileHash: batch.fileHash, status: 'VALIDATED', id: { not: batchId } }, orderBy: { createdAt: 'desc' } });
+      if (prior) fileErrors.push({ rowNo: 0, message: `Warning: the same file was already uploaded on ${prior.createdAt.toISOString().slice(0, 10)} (${prior.fileName})` });
+
+      const staged = sheet.rows.map(([rowNo, cells]) => {
+        const byHeader = Object.fromEntries(RAW_REPORT_HEADERS.map((h) => [h, cells[index[h]] ?? null])) as Record<RawReportHeader, unknown>;
+        const res = parseRawReportRow(rowNo, byHeader);
+        const raw = Object.fromEntries(Object.entries(byHeader).map(([k, v]) => [k, v instanceof Date ? v.toISOString().slice(0, 10) : v]));
+        return { rowNo, raw, line: res.line, errors: res.errors.map((message) => ({ rowNo, message })) };
+      });
+      const valid = staged.map((s) => s.line).filter((l): l is RawReportLine => l !== null);
+      const { lines, stats } = selectReportLines(valid);
+
+      await this.prisma.$transaction(
+        async (tx) => {
+          await tx.importRow.deleteMany({ where: { batchId } });
+          await tx.collectionReportLine.deleteMany({ where: { batchId } });
+          for (let i = 0; i < staged.length; i += 2000) {
+            await tx.importRow.createMany({
+              data: staged.slice(i, i + 2000).map((r) => ({
+                batchId,
+                rowNo: r.rowNo,
+                raw: r.raw as Prisma.InputJsonValue,
+                errors: r.errors.length ? (r.errors as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+              })),
+            });
+          }
+          for (let i = 0; i < lines.length; i += 2000) {
+            await tx.collectionReportLine.createMany({
+              data: lines.slice(i, i + 2000).map((l) => ({
+                batchId,
+                sourceRowNo: l.rowNo,
+                month: l.month,
+                invoiceDate: dateFromIso(l.invoiceDate),
+                invoiceNo: l.invoiceNo,
+                customerName: l.customerName,
+                itemNumber: l.itemNumber,
+                itemDescription: l.itemDescription,
+                quantity: new Prisma.Decimal(l.quantity),
+                amount: new Prisma.Decimal(l.amount),
+                orDate: dateFromIso(l.orDate),
+                orNo: l.orNo,
+                salesman: l.salesman,
+                priceList: l.priceList,
+                creditMemos: l.creditMemos as unknown as Prisma.InputJsonValue,
+              })),
+            });
+          }
+        },
+        { timeout: 300_000 },
+      );
+      const errorCount = staged.filter((r) => r.errors.length).length;
+      await this.finish(batchId, {
+        status: lines.length > 0 ? 'VALIDATED' : 'FAILED',
+        rowCount: staged.length,
+        validCount: valid.length,
+        errorCount,
+        reportStats: stats,
+        fileErrors: lines.length > 0 ? fileErrors : [...fileErrors, { rowNo: 0, message: 'No rows could be used for the report' }],
+      });
+    } catch (e) {
+      this.log.error(e);
+      fileErrors.push({ rowNo: 0, message: `Could not read file: ${e instanceof Error ? e.message : String(e)}` });
+      await this.finish(batchId, { status: 'FAILED', fileErrors });
+    }
+  }
+
+/** Background job for a price list upload: map, validate, plan NEW / UPDATED / already imported, stage rows. */
+  private async validatePriceList(batch: Prisma.ImportBatchGetPayload<{ include: { mapping: true } }>) {
+    const batchId = batch.id;
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
     const fileErrors: ImportRowError[] = [];
     try {
@@ -116,13 +234,7 @@ export class ImportsService implements OnModuleInit {
       }
       const prior = await this.prisma.importBatch.findFirst({ where: { fileHash: batch.fileHash, status: 'COMMITTED', id: { not: batchId } } });
       if (prior) fileErrors.push({ rowNo: 0, message: `Warning: identical file already committed on ${prior.committedAt?.toISOString().slice(0, 10)} (${prior.fileName})` });
-
-      const staged =
-        batch.type === 'SALES'
-          ? await this.stageSales(sheet, index, cfg)
-          : batch.type === 'COLLECTIONS'
-            ? await this.stageCollections(sheet, index, cfg)
-            : await this.stagePriceList(sheet, index, cfg);
+      const staged = await this.stagePriceList(sheet, index, cfg);
       await this.prisma.$transaction(
         async (tx) => {
           await tx.importRow.deleteMany({ where: { batchId } });
@@ -157,99 +269,6 @@ export class ImportsService implements OnModuleInit {
     }
   }
 
-  private async finish(
-    batchId: string,
-    r: { status: 'VALIDATED' | 'FAILED'; rowCount?: number; validCount?: number; errorCount?: number; duplicateCount?: number; fileErrors: ImportRowError[] },
-  ) {
-    await this.prisma.importBatch.update({
-      where: { id: batchId },
-      data: {
-        status: r.status,
-        rowCount: r.rowCount ?? 0,
-        validCount: r.validCount ?? 0,
-        errorCount: r.errorCount ?? 0,
-        duplicateCount: r.duplicateCount ?? 0,
-        errors: r.fileErrors as unknown as Prisma.InputJsonValue,
-      },
-    });
-  }
-
-  private async stageSales(sheet: Awaited<ReturnType<typeof readSheet>>, index: Record<string, number>, cfg: ImportMappingConfig) {
-    const rows = validateRows('SALES', sheet, index, cfg);
-    const valid = rows.filter((r) => r.parsed);
-    const custCodes = [...new Set(valid.map((r) => r.parsed!.customerCode!))];
-    const prodCodes = [...new Set(valid.map((r) => r.parsed!.productCode!))];
-    const personCodes = [...new Set(valid.flatMap((r) => [r.parsed!.asCode, r.parsed!.ssCode, r.parsed!.smCode]).filter((c): c is string => !!c))];
-    const [customers, products, people, pricelists] = await Promise.all([
-      this.prisma.customer.findMany({ where: { eric6Code: { in: custCodes } } }),
-      this.prisma.product.findMany({ where: { eric6Code: { in: prodCodes } } }),
-      this.prisma.person.findMany({ where: { code: { in: personCodes } } }),
-      this.prisma.pricelist.findMany({ include: { items: true }, orderBy: { effectiveFrom: 'desc' } }),
-    ]);
-    const refs: SalesRefs = {
-      customers: new Map(customers.map((c) => [c.eric6Code, { id: c.id, channel: c.channel, accountType: c.accountType, asId: c.asId, ssId: c.ssId, smId: c.smId }])),
-      products: new Map(products.map((p) => [p.eric6Code, { id: p.id, litersPerUnit: p.litersPerUnit.toFixed(4) }])),
-      people: new Map(people.map((p) => [p.code, p.id])),
-      srp: (productId, invoiceDate) => {
-        const pl = pricelists.find((p) => isoDate(p.effectiveFrom) <= invoiceDate && (!p.effectiveTo || isoDate(p.effectiveTo) >= invoiceDate));
-        const item = pl?.items.find((i) => i.productId === productId);
-        return item ? item.price.toFixed(4) : null;
-      },
-    };
-    const inFile = duplicatesWithinFile(rows, (p) => salesKey(p));
-    const keys = valid.map((r) => ({ invoiceNo: r.parsed!.invoiceNo!, lineNo: r.parsed!.lineNo! }));
-    const existing = new Set<string>();
-    for (let i = 0; i < keys.length; i += 500) {
-      const found = await this.prisma.salesInvoiceLine.findMany({ where: { OR: keys.slice(i, i + 500) }, select: { invoiceNo: true, lineNo: true } });
-      for (const f of found) existing.add(salesKey(f));
-    }
-    return rows.map((r) => {
-      if (!r.parsed) return { ...r, isDuplicate: false, parsed: null as ResolvedSalesLine | null };
-      const res = resolveSalesRow(r.parsed, r.rowNo, refs);
-      const errors = [...res.errors];
-      let isDuplicate = false;
-      if (inFile.has(r.rowNo)) {
-        isDuplicate = true;
-        errors.push({ rowNo: r.rowNo, field: 'invoiceNo', message: `Duplicate of row ${inFile.get(r.rowNo)} (same invoice no + line no)` });
-      } else if (existing.has(salesKey(r.parsed))) {
-        isDuplicate = true;
-      }
-      return { rowNo: r.rowNo, raw: r.raw, parsed: res.line ?? null, errors, isDuplicate };
-    });
-  }
-
-  private async stageCollections(sheet: Awaited<ReturnType<typeof readSheet>>, index: Record<string, number>, cfg: ImportMappingConfig) {
-    const rows = validateRows('COLLECTIONS', sheet, index, cfg);
-    const inFile = duplicatesWithinFile(rows, (p) => collectionKey(p));
-    const valid = rows.filter((r) => r.parsed);
-    const existing = new Set<string>();
-    for (let i = 0; i < valid.length; i += 500) {
-      const found = await this.prisma.collection.findMany({
-        where: { OR: valid.slice(i, i + 500).map((r) => ({ invoiceNo: r.parsed!.invoiceNo!, reference: r.parsed!.reference!, checkNo: r.parsed!.checkNo ?? '' })) },
-        select: { invoiceNo: true, reference: true, checkNo: true },
-      });
-      for (const f of found) existing.add(collectionKey(f));
-    }
-    const knownInvoices = new Set(
-      (await this.prisma.salesInvoiceLine.findMany({ where: { invoiceNo: { in: [...new Set(valid.map((r) => r.parsed!.invoiceNo!))] } }, select: { invoiceNo: true }, distinct: ['invoiceNo'] })).map(
-        (x) => x.invoiceNo,
-      ),
-    );
-    return rows.map((r) => {
-      const errors = [...r.errors];
-      let isDuplicate = false;
-      let parsed: (CollectionRow & { warnings: string[] }) | null = null;
-      if (r.parsed) {
-        parsed = { ...r.parsed, warnings: knownInvoices.has(r.parsed.invoiceNo!) ? [] : ['Invoice not imported yet (collection will be kept and matched later)'] };
-        if (inFile.has(r.rowNo)) {
-          isDuplicate = true;
-          errors.push({ rowNo: r.rowNo, field: 'reference', message: `Duplicate of row ${inFile.get(r.rowNo)} (same invoice + reference + check no)` });
-        } else if (existing.has(collectionKey(r.parsed))) isDuplicate = true;
-      }
-      return { rowNo: r.rowNo, raw: r.raw, parsed, errors, isDuplicate };
-    });
-  }
-
   /**
    * ERIC6 price list rows, marked NEW / UPDATED / already imported by planPriceListRows (see there).
    * In-file duplicates (same price list + item + U/M + effective date twice) are errors.
@@ -273,7 +292,6 @@ export class ImportsService implements OnModuleInit {
       return { rowNo: r.rowNo, raw: r.raw, parsed: row, errors: r.errors, isDuplicate: false };
     });
   }
-
   /** Saved ERIC6 price list rows of these price lists (all versions). */
   private async savedPriceListRows(priceLists: string[], db: Prisma.TransactionClient = this.prisma): Promise<SavedPriceListRow[]> {
     const out: SavedPriceListRow[] = [];
@@ -298,7 +316,6 @@ export class ImportsService implements OnModuleInit {
     }
     return out;
   }
-
   /**
    * Saves a price list import (inside the commit transaction). Re-plans against what is saved now, so a batch
    * committed after another one still does the right thing: NEW and new-version UPDATED rows are added,
@@ -337,78 +354,32 @@ export class ImportsService implements OnModuleInit {
     for (const u of toReplace) await tx.erpPriceListItem.update({ where: { id: u.id }, data: values(u.row) });
     return { inserted: added, updated: changes.length, changes };
   }
-
-  /** Insert valid, non-duplicate rows into SalesInvoiceLine / Collection / ErpPriceListItem. */
+  /** Saves a validated price list import into ErpPriceListItem. Deposit collection uploads have nothing to commit: their report is ready once read. */
   async commit(batchId: string, user: RequestUser) {
     const batch = await this.prisma.importBatch.findUnique({ where: { id: batchId } });
     if (!batch) throw new NotFoundException();
+    if (batch.type !== 'PRICELIST') throw new ConflictException('Only price list imports are committed; a deposit collection report is ready as soon as it is read');
     if (batch.status !== 'VALIDATED') throw new ConflictException(`Batch is ${batch.status}; only VALIDATED batches can be committed`);
     const rows = await this.prisma.importRow.findMany({ where: { batchId, isDuplicate: false, errors: { equals: Prisma.DbNull } }, orderBy: { rowNo: 'asc' } });
-    let priceList: PriceListCommit | null = null;
-    const count = await this.prisma.$transaction(
-      async (tx) => {
-        if (batch.type === 'PRICELIST') {
-          priceList = await this.commitPriceList(
-            tx,
-            batchId,
-            rows.map((r) => r.parsed as unknown as StagedPriceListRow),
-          );
-          return priceList.inserted + priceList.updated;
-        }
-        if (batch.type === 'SALES') {
-          const data = rows.map((r) => {
-            const p = r.parsed as unknown as ResolvedSalesLine;
-            return {
-              batchId,
-              invoiceNo: p.invoiceNo,
-              lineNo: p.lineNo,
-              invoiceDate: dateFromIso(p.invoiceDate),
-              customerId: p.customerId,
-              productId: p.productId,
-              channel: p.channel as Prisma.SalesInvoiceLineCreateManyInput['channel'],
-              accountType: p.accountType as Prisma.SalesInvoiceLineCreateManyInput['accountType'],
-              statedTermDays: p.statedTermDays,
-              qty: toPrisma(p.qty),
-              liters: toPrisma(p.liters),
-              unitPrice: toPrisma(p.unitPrice),
-              pricelistPrice: toPrismaOrNull(p.pricelistPrice),
-              approvedStandardDiscount: p.approvedStandardDiscount,
-              invoiceTotal: toPrismaOrNull(p.invoiceTotal),
-              asId: p.asId,
-              ssId: p.ssId,
-              smId: p.smId,
-            };
-          });
-          return (await tx.salesInvoiceLine.createMany({ data })).count;
-        }
-        const data = rows.map((r) => {
-          const p = r.parsed as unknown as CollectionRow;
-          return {
-            batchId,
-            invoiceNo: p.invoiceNo!,
-            reference: p.reference!,
-            checkNo: p.checkNo ?? '',
-            amount: toPrisma(p.amount!),
-            status: p.status,
-            clearedDate: dateFromIsoOrNull(p.clearedDate),
-            paymentDate: dateFromIsoOrNull(p.paymentDate),
-          };
-        });
-        return (await tx.collection.createMany({ data })).count;
-      },
+    const result = await this.prisma.$transaction(
+      (tx) =>
+        this.commitPriceList(
+          tx,
+          batchId,
+          rows.map((r) => r.parsed as unknown as StagedPriceListRow),
+        ),
       { timeout: 120_000 },
     );
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'COMMITTED', committedAt: new Date() } });
-    const pl = priceList as PriceListCommit | null;
     await this.audit.log({
       userId: user.id,
       action: 'import.commit',
       entity: 'ImportBatch',
       entityId: batchId,
       // Price list imports record what changed (old → new price) for every updated row.
-      after: pl ? { type: batch.type, inserted: pl.inserted, updated: pl.updated, changes: pl.changes } : { type: batch.type, inserted: count },
+      after: { type: batch.type, inserted: result.inserted, updated: result.updated, changes: result.changes },
     });
-    return { ...(await this.view(batchId)), inserted: pl ? pl.inserted : count, updated: pl ? pl.updated : 0 };
+    return { ...(await this.view(batchId)), inserted: result.inserted, updated: result.updated };
   }
 
   async discard(batchId: string, user: RequestUser) {
@@ -418,6 +389,48 @@ export class ImportsService implements OnModuleInit {
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'DISCARDED' } });
     await this.audit.log({ userId: user.id, action: 'import.discard', entity: 'ImportBatch', entityId: batchId, before: { status: batch.status } });
     return this.view(batchId);
+  }
+
+  private async finish(
+    batchId: string,
+    r: { status: 'VALIDATED' | 'FAILED'; rowCount?: number; validCount?: number; errorCount?: number; duplicateCount?: number; reportStats?: ReportSelectionStats; fileErrors: ImportRowError[] },
+  ) {
+    await this.prisma.importBatch.update({
+      where: { id: batchId },
+      data: {
+        status: r.status,
+        rowCount: r.rowCount ?? 0,
+        validCount: r.validCount ?? 0,
+        errorCount: r.errorCount ?? 0,
+        duplicateCount: r.duplicateCount ?? 0,
+        reportStats: r.reportStats ? (r.reportStats as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+        errors: r.fileErrors as unknown as Prisma.InputJsonValue,
+      },
+    });
+  }
+
+  /** Removes the batch, its staged rows, its report lines (with Finance's adjustments) and its uploaded file. */
+  async delete(batchId: string, user: RequestUser) {
+    const batch = await this.prisma.importBatch.findUnique({ where: { id: batchId } });
+    if (!batch) throw new NotFoundException();
+    if (await this.prisma.erpPriceListItem.count({ where: { batchId } })) {
+      throw new ConflictException('This price list import saved prices that are still in use (Price List Items → Saved prices), so it cannot be deleted');
+    }
+    const [reportLines, adjustedLines, invoiceLines, collections] = await Promise.all([
+      this.prisma.collectionReportLine.count({ where: { batchId } }),
+      this.prisma.collectionReportLine.count({ where: { batchId, adjustedAt: { not: null } } }),
+      this.prisma.salesInvoiceLine.count({ where: { batchId } }),
+      this.prisma.collection.count({ where: { batchId } }),
+    ]);
+    await this.prisma.importBatch.delete({ where: { id: batchId } });
+    await unlink(batch.storedPath).catch(() => {});
+    await this.audit.log({
+      userId: user.id,
+      action: 'import.delete',
+      entity: 'ImportBatch',
+      entityId: batchId,
+      before: { type: batch.type, fileName: batch.fileName, status: batch.status, reportLines, adjustedLines, invoiceLines, collections },
+    });
   }
 
   async list(type?: ImportType) {
@@ -440,6 +453,7 @@ export class ImportsService implements OnModuleInit {
     return { ...view, newCount: n('NEW'), updatedCount: n('UPDATED') };
   }
 
+  /** The uploaded rows exactly as read (the raw `Page 1` view). */
   async rows(id: string, q: z.infer<typeof RowsQuery>) {
     const where: Prisma.ImportRowWhereInput = {
       batchId: id,
@@ -457,24 +471,130 @@ export class ImportsService implements OnModuleInit {
     return { items: items.map((r) => ({ rowNo: r.rowNo, raw: r.raw, parsed: r.parsed, errors: r.errors ?? [], isDuplicate: r.isDuplicate })), total, page: q.page, pageSize: q.pageSize };
   }
 
+  // ───────────── the generated report ─────────────
+
+  async agents(): Promise<ReportAgent[]> {
+    const rows = await this.prisma.reportAgent.findMany({ orderBy: { position: 'asc' } });
+    return rows.map((a) => ({ name: a.name, type: a.type }));
+  }
+
+  /** Months in the batch, and which one to show: the one asked for, else the one named in the file name ("… FOR JUNE 2026"), else the latest. */
+  private async months(batchId: string, fileName: string, asked?: string) {
+    const groups = await this.prisma.collectionReportLine.groupBy({ by: ['month'], where: { batchId }, _count: { _all: true }, orderBy: { month: 'desc' } });
+    const months = groups.map((g) => ({ month: g.month, rows: g._count._all }));
+    const fromName = reportMonthFromFileName(fileName);
+    const month = asked ?? (fromName && months.some((m) => m.month === fromName) ? fromName : (months[0]?.month ?? null));
+    return { months, month };
+  }
+
+  private rowView(l: ReportLineRecord, agents: ReportAgent[]): ReportRowView {
+    const quantity = l.quantity.toFixed(4);
+    const amount = l.amount.toFixed(4);
+    return {
+      ...reportCells(
+        {
+          invoiceDate: isoDate(l.invoiceDate),
+          invoiceNo: l.invoiceNo,
+          customerName: l.customerName,
+          itemNumber: l.itemNumber,
+          itemDescription: l.itemDescription,
+          quantity,
+          amount,
+          orDate: isoDate(l.orDate),
+          orNo: l.orNo,
+          salesman: l.salesman,
+          priceList: l.priceList,
+          adjQuantity: l.adjQuantity?.toFixed(4) ?? null,
+          adjAmount: l.adjAmount?.toFixed(4) ?? null,
+        },
+        agents,
+      ),
+      id: l.id,
+      sourceRowNo: l.sourceRowNo,
+      creditMemos: (l.creditMemos as unknown as CreditMemoRef[]) ?? [],
+      excluded: l.excluded,
+      note: l.note,
+      originalQuantity: quantity,
+      originalAmount: amount,
+      adjusted: l.adjQuantity !== null || l.adjAmount !== null || l.excluded,
+      adjustedAt: l.adjustedAt?.toISOString() ?? null,
+    };
+  }
+
+  async report(id: string, asked?: string): Promise<ReportView> {
+    const b = await this.prisma.importBatch.findUnique({ where: { id } });
+    if (!b) throw new NotFoundException();
+    const { months, month } = await this.months(id, b.fileName, asked);
+    const [lines, agents] = await Promise.all([
+      month ? this.prisma.collectionReportLine.findMany({ where: { batchId: id, month }, orderBy: [{ orDate: 'desc' }, { sourceRowNo: 'asc' }] }) : Promise.resolve([]),
+      this.agents(),
+    ]);
+    const rows = lines.map((l) => this.rowView(l, agents));
+    const kept = rows.filter((r) => !r.excluded);
+    return {
+      batchId: id,
+      fileName: b.fileName,
+      month,
+      sheetName: month ? reportSheetName(month) : '',
+      months,
+      rows,
+      agents,
+      totals: {
+        rows: kept.length,
+        quantity: sum(kept.map((r) => D(r.quantity))).toFixed(4),
+        volume: sum(kept.map((r) => D(r.volume))).toFixed(4),
+        amount: sum(kept.map((r) => D(r.amount))).toFixed(4),
+        official: sum(kept.flatMap((r) => (r.official === null ? [] : [D(r.official)]))).toFixed(4),
+        creditMemoRows: rows.filter((r) => r.creditMemos.length > 0).length,
+        adjustedRows: rows.filter((r) => r.adjusted && !r.excluded).length,
+        excludedRows: rows.filter((r) => r.excluded).length,
+      },
+    };
+  }
+
+  /** The month's sheet as .xlsx, without the rows Finance excluded. */
+  async reportFile(id: string, asked?: string): Promise<{ fileName: string; buffer: Buffer }> {
+    const r = await this.report(id, asked);
+    if (!r.month) throw new NotFoundException('This import has no report rows');
+    const buffer = await reportWorkbook(
+      r.sheetName,
+      r.rows.filter((x) => !x.excluded),
+      r.agents,
+    );
+    return { fileName: `DEPOSIT COLLECTION ${r.sheetName}.xlsx`, buffer };
+  }
+
+  /** Finance's manual adjustment of one line (credit memos): replacement Quantity / Amount, exclusion, note. */
+  async adjust(batchId: string, lineId: string, dto: AdjustReportLineDto, user: RequestUser): Promise<ReportRowView> {
+    const before = await this.prisma.collectionReportLine.findFirst({ where: { id: lineId, batchId } });
+    if (!before) throw new NotFoundException();
+    const data: Prisma.CollectionReportLineUpdateInput = { adjustedById: user.id, adjustedAt: new Date() };
+    if (dto.quantity !== undefined) data.adjQuantity = toPrismaOrNull(dto.quantity);
+    if (dto.amount !== undefined) data.adjAmount = toPrismaOrNull(dto.amount);
+    if (dto.excluded !== undefined) data.excluded = dto.excluded;
+    if (dto.note !== undefined) data.note = dto.note || null;
+    const after = await this.prisma.collectionReportLine.update({ where: { id: lineId }, data });
+    const pick = (l: ReportLineRecord) => ({ invoiceNo: l.invoiceNo, itemNumber: l.itemNumber, orNo: l.orNo, adjQuantity: l.adjQuantity, adjAmount: l.adjAmount, excluded: l.excluded, note: l.note });
+    await this.audit.log({ userId: user.id, action: 'report.adjust', entity: 'CollectionReportLine', entityId: lineId, before: pick(before), after: pick(after) });
+    return this.rowView(after, await this.agents());
+  }
+
   async errorReport(id: string): Promise<{ fileName: string; buffer: Buffer }> {
     const b = await this.prisma.importBatch.findUnique({ where: { id } });
     if (!b) throw new NotFoundException();
-    const rows = await this.prisma.importRow.findMany({ where: { batchId: id, OR: [{ NOT: { errors: { equals: Prisma.DbNull } } }, { isDuplicate: true }] }, orderBy: { rowNo: 'asc' } });
+    const rows = await this.prisma.importRow.findMany({ where: { batchId: id, NOT: { errors: { equals: Prisma.DbNull } } }, orderBy: { rowNo: 'asc' } });
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Errors');
-    const rawKeys = [...new Set(rows.flatMap((r) => Object.keys((r.raw as object) ?? {})))];
-    ws.addRow(['Row No', 'Problem', ...rawKeys]).font = { bold: true };
+    ws.addRow(['Row No', 'Problem', ...RAW_REPORT_HEADERS]).font = { bold: true };
     for (const fe of (b.errors as unknown as ImportRowError[]) ?? []) ws.addRow([fe.rowNo || '', fe.message]);
     for (const r of rows) {
       const errs = ((r.errors as unknown as ImportRowError[]) ?? []).map((e) => e.message);
-      if (r.isDuplicate && !errs.length) errs.push('Already imported (duplicate) — skipped');
       const raw = (r.raw as Record<string, unknown>) ?? {};
-      ws.addRow([r.rowNo, errs.join('; '), ...rawKeys.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k])))]);
+      ws.addRow([r.rowNo, errs.join('; '), ...RAW_REPORT_HEADERS.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k])))]);
     }
     ws.columns.forEach((c, i) => (c.width = i === 1 ? 70 : 16));
     const buffer = Buffer.from(await wb.xlsx.writeBuffer());
-    return { fileName: `${b.fileName.replace(/\.(xlsx|xlsm|csv)$/i, '')}-errors.xlsx`, buffer };
+    return { fileName: `${b.fileName.replace(/\.(xlsx|csv)$/i, '')}-errors.xlsx`, buffer };
   }
 
   private async userEmails(ids: string[]) {
@@ -496,9 +616,16 @@ export class ImportsService implements OnModuleInit {
       createdAt: b.createdAt.toISOString(),
       committedAt: b.committedAt?.toISOString() ?? null,
       errors: (b.errors as unknown as ImportRowError[]) ?? [],
+      reportStats: (b.reportStats as unknown as ReportSelectionStats | null) ?? null,
     };
   }
 }
+
+const sendXlsx = (res: Response, fileName: string, buffer: Buffer) => {
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
+  res.send(buffer);
+};
 
 @Controller('imports')
 export class ImportsController {
@@ -529,13 +656,35 @@ export class ImportsController {
     return this.svc.rows(id, q);
   }
 
+  @Get(':id/report')
+  @RequirePermission('imports:read')
+  report(@Param('id', ParseUUIDPipe) id: string, @Query(new ZodPipe(ReportQuery)) q: z.infer<typeof ReportQuery>) {
+    return this.svc.report(id, q.month);
+  }
+
+  @Get(':id/report.xlsx')
+  @RequirePermission('imports:read')
+  async reportFile(@Param('id', ParseUUIDPipe) id: string, @Query(new ZodPipe(ReportQuery)) q: z.infer<typeof ReportQuery>, @Res() res: Response) {
+    const { fileName, buffer } = await this.svc.reportFile(id, q.month);
+    sendXlsx(res, fileName, buffer);
+  }
+
+  @Patch(':id/report/lines/:lineId')
+  @RequirePermission('imports:write')
+  adjust(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('lineId', ParseUUIDPipe) lineId: string,
+    @Body(new ZodPipe(AdjustReportLineDto)) dto: AdjustReportLineDto,
+    @CurrentUser() u: RequestUser,
+  ) {
+    return this.svc.adjust(id, lineId, dto, u);
+  }
+
   @Get(':id/error-report')
   @RequirePermission('imports:read')
   async errorReport(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
     const { fileName, buffer } = await this.svc.errorReport(id);
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-    res.send(buffer);
+    sendXlsx(res, fileName, buffer);
   }
 
   @Post(':id/commit')
@@ -549,7 +698,14 @@ export class ImportsController {
   discard(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
     return this.svc.discard(id, u);
   }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @RequirePermission('imports:write')
+  delete(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+    return this.svc.delete(id, u);
+  }
 }
 
-@Module({ controllers: [ImportsController], providers: [ImportsService] })
+@Module({ controllers: [ImportsController], providers: [ImportsService], exports: [ImportsService] })
 export class ImportsModule {}

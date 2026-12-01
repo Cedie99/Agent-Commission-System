@@ -16,8 +16,6 @@ export interface ComputeRunView {
   error: string | null;
   createdBy: string;
   createdAt: string;
-  submittedAt: string | null;
-  approvedAt: string | null;
   lockedAt: string | null;
   notes: string | null;
   /** CONFIDENTIAL */

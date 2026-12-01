@@ -29,11 +29,13 @@ const ROLE_NAMES: Record<RoleCode, string> = {
   SUPPORT: 'Support',
 };
 
-// ── Volume Commission (₱/L). Missing cells are UNDEFINED on purpose (→ EXCEPTION). ──
-type Row = Partial<Record<TermBucket, string>>;
+// ── Volume Commission (₱/L), from Finance's live commission workbook (docs/commission-rules.md §4).
+// Standard beyond 120 days is a deliberate FORFEIT (not an undefined gap). Non-Standard never forfeits. ──
+type Cell = string | { rate: string; kind: 'FORFEIT' };
+type Row = Partial<Record<TermBucket, Cell>>;
 const VOLUME: { pricingType: PricingType; channels: Channel[]; rates: Row }[] = [
-  { pricingType: 'STANDARD', channels: ['EU', 'DL'], rates: { COD: '4.00', D30: '3.50', D60: '3.00', D90: '2.50', D120: '2.00' } },
-  { pricingType: 'STANDARD', channels: ['DR', 'TB'], rates: { COD: '2.00', D30: '1.75', D60: '1.50', D90: '1.25', D120: '1.00' } },
+  { pricingType: 'STANDARD', channels: ['EU', 'DL'], rates: { COD: '4.00', D30: '3.50', D60: '3.00', D90: '2.50', D120: '2.00', D120_PLUS: { rate: '0', kind: 'FORFEIT' } } },
+  { pricingType: 'STANDARD', channels: ['DR', 'TB', 'PL'], rates: { COD: '2.00', D30: '1.75', D60: '1.50', D90: '1.25', D120: '1.00', D120_PLUS: { rate: '0', kind: 'FORFEIT' } } },
   {
     pricingType: 'NON_STANDARD',
     channels: ['EU', 'DL'],
@@ -41,7 +43,7 @@ const VOLUME: { pricingType: PricingType; channels: Channel[]; rates: Row }[] = 
   },
   {
     pricingType: 'NON_STANDARD',
-    channels: ['DR', 'TB', 'RM'],
+    channels: ['DR', 'TB', 'PL', 'RM'],
     rates: { COD: '1.00', D30: '0.75', D60: '0.50', D90: '0.25', D120: '0.125', D120_PLUS: '0.125' },
   },
 ];
@@ -79,13 +81,14 @@ const ENGINE_SETTINGS: { key: string; value: Prisma.InputJsonValue; isConfidenti
 ];
 
 const PEOPLE = [
-  { code: 'VP-001', fullName: 'VP Sales & Marketing (sample)', role: 'VP' as const, manager: null },
-  { code: 'NSM-001', fullName: 'National Sales Manager (sample)', role: 'NSM' as const, manager: 'VP-001' },
-  { code: 'SM-001', fullName: 'Sales Manager North (sample)', role: 'SM' as const, manager: 'NSM-001' },
-  { code: 'SS-001', fullName: 'Sales Specialist One (sample)', role: 'SS' as const, manager: 'SM-001' },
-  { code: 'AS-001', fullName: 'Account Specialist One (sample)', role: 'AS' as const, manager: 'SS-001' },
-  { code: 'AS-002', fullName: 'Account Specialist Two (sample)', role: 'AS' as const, manager: 'SS-001' },
-  { code: 'RSR-001', fullName: 'Regional Sales Representative One (sample)', role: 'RSR' as const, manager: null },
+  { code: 'VP-001', fullName: 'VP Sales & Marketing (sample)', role: 'VP' as const, manager: null, aliases: [] as string[] },
+  { code: 'NSM-001', fullName: 'National Sales Manager (sample)', role: 'NSM' as const, manager: 'VP-001', aliases: [] as string[] },
+  { code: 'SM-001', fullName: 'Sales Manager North (sample)', role: 'SM' as const, manager: 'NSM-001', aliases: [] as string[] },
+  { code: 'SS-001', fullName: 'Sales Specialist One (sample)', role: 'SS' as const, manager: 'SM-001', aliases: [] as string[] },
+  // Aliases match the abbreviated names a real ERP "Salesman" column exports (e.g. "M. Santos").
+  { code: 'AS-001', fullName: 'Account Specialist One (sample)', role: 'AS' as const, manager: 'SS-001', aliases: ['M. Santos'] },
+  { code: 'AS-002', fullName: 'Account Specialist Two (sample)', role: 'AS' as const, manager: 'SS-001', aliases: ['E. Onnagan'] },
+  { code: 'RSR-001', fullName: 'Regional Sales Representative One (sample)', role: 'RSR' as const, manager: null, aliases: [] as string[] },
 ];
 
 const USERS: { email: string; roles: RoleCode[]; person?: string }[] = [
@@ -122,13 +125,15 @@ const MAPPINGS = {
   SALES: {
     headerRow: 1,
     columns: {
-      invoiceNo: ['Invoice No', 'Invoice #', 'SI No', 'Doc No'],
+      invoiceNo: ['Invoice No', 'Invoice No.', 'Invoice #', 'SI No', 'Doc No'],
       lineNo: ['Line No', 'Line', 'Seq'],
       invoiceDate: ['Invoice Date', 'SI Date', 'Doc Date'],
-      customerCode: ['Customer Code', 'Cust Code', 'Customer'],
-      productCode: ['Item Code', 'Product Code', 'Item'],
+      customerCode: ['Customer Code', 'Cust Code'],
+      customerName: ['Customer Name', 'Customer'],
+      productCode: ['Item Code', 'Product Code', 'Item', 'Item Number'],
       qty: ['Qty', 'Quantity'],
       unitPrice: ['Unit Price', 'Price'],
+      lineAmount: ['Amount', 'Line Amount'],
       statedTermDays: ['Terms', 'Term Days', 'Terms (days)'],
       liters: ['Liters', 'Volume (L)'],
       pricelistPrice: ['SRP', 'Pricelist Price', 'List Price'],
@@ -138,16 +143,32 @@ const MAPPINGS = {
     },
     trueValues: ['Y', 'YES', 'TRUE', '1', 'X'],
   },
+  // "COLLECTIONS" is the one Collection import: a raw ERP export carries sales and collection
+  // fields on the same row, so this single mapping drives both SalesInvoiceLine and Collection.
   COLLECTIONS: {
     headerRow: 1,
     columns: {
-      invoiceNo: ['Invoice No', 'SI No', 'Applied To'],
-      reference: ['OR No', 'CR No', 'Receipt No', 'Reference'],
-      checkNo: ['Check No', 'Cheque No'],
-      amount: ['Amount Applied', 'Amount'],
-      clearedDate: ['Cleared Date', 'Date Cleared'],
-      status: ['Status'],
-      paymentDate: ['Payment Date', 'OR Date'],
+      invoiceNo: ['Invoice No', 'Invoice No.', 'Invoice #', 'SI No', 'Doc No'],
+      lineNo: ['Line No', 'Line', 'Seq'],
+      invoiceDate: ['Invoice Date', 'SI Date', 'Doc Date'],
+      customerCode: ['Customer Code', 'Cust Code'],
+      customerName: ['Customer Name', 'Customer'],
+      productCode: ['Item Code', 'Product Code', 'Item', 'Item Number'],
+      itemDescription: ['Item Description', 'Description'],
+      qty: ['Qty', 'Quantity'],
+      unitPrice: ['Unit Price', 'Price'],
+      lineAmount: ['Amount', 'Line Amount'],
+      statedTermDays: ['Terms', 'Term Days', 'Terms (days)'],
+      liters: ['Liters', 'Volume (L)'],
+      pricelistPrice: ['SRP', 'Pricelist Price', 'List Price'],
+      approvedStandardDiscount: ['Approved Std Discount', 'Std Discount'],
+      invoiceTotal: ['Invoice Total', 'SI Amount'],
+      salesman: ['Salesman'],
+      asCode: ['AS Code'],
+      ssCode: ['SS Code'],
+      smCode: ['SM Code'],
+      reference: ['OR No', 'OR No.', 'CR No', 'Receipt No', 'Reference'],
+      collectionDate: ['OR/CR Date', 'OR / CR Date', 'Cleared Date'],
     },
     trueValues: ['Y', 'YES', 'TRUE', '1', 'X'],
   },
@@ -183,8 +204,8 @@ async function main() {
     const managerId = p.manager ? personIds.get(p.manager) ?? null : null;
     const row = await prisma.person.upsert({
       where: { code: p.code },
-      update: { fullName: p.fullName, role: p.role, managerId },
-      create: { code: p.code, fullName: p.fullName, role: p.role, managerId },
+      update: { fullName: p.fullName, role: p.role, managerId, aliases: p.aliases },
+      create: { code: p.code, fullName: p.fullName, role: p.role, managerId, aliases: p.aliases },
     });
     personIds.set(p.code, row.id);
   }
@@ -260,13 +281,16 @@ async function main() {
         entries: {
           create: VOLUME.flatMap((g) =>
             g.channels.flatMap((channel) =>
-              Object.entries(g.rates).map(([bucket, rate]) => ({
-                channel,
-                pricingType: g.pricingType,
-                termBucket: bucket as TermBucket,
-                kind: 'RATE' as const,
-                rate: dec(rate!),
-              })),
+              Object.entries(g.rates).map(([bucket, cell]) => {
+                const isForfeit = typeof cell === 'object';
+                return {
+                  channel,
+                  pricingType: g.pricingType,
+                  termBucket: bucket as TermBucket,
+                  kind: (isForfeit ? cell.kind : 'RATE') as 'RATE' | 'FORFEIT',
+                  rate: dec(isForfeit ? cell.rate : cell!),
+                };
+              }),
             ),
           ),
         },

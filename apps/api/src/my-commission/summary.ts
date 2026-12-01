@@ -39,7 +39,7 @@ export function weekSlots(month: string): { periodStart: string; periodEnd: stri
   return slots;
 }
 
-/** An APPROVED or LOCKED run that may belong to the month. */
+/** A LOCKED run that may belong to the month. */
 export interface MonthRun {
   id: string;
   runType: RunType;
@@ -92,7 +92,7 @@ export function summarizeMonth(
       lineCount: new Set(cs.map((c) => c.resultLineId)).size,
     };
   });
-  // Weeks of the month that no approved run covers stay visible, with no amount.
+  // Weeks of the month that no locked run covers stay visible, with no amount.
   const openWeeks: MyWeekView[] = (weekly ? weekSlots(month) : [])
     .filter((s) => !inMonth.some((r) => r.periodStart <= s.periodEnd && r.periodEnd >= s.periodStart))
     .map((s) => ({ ...s, runId: null, runType: null, status: null, volume: '0.00', price: '0.00', total: '0.00', lineCount: 0 }));
@@ -102,14 +102,12 @@ export function summarizeMonth(
   const litersByLine = new Map(mine.map((c) => [c.resultLineId, c.liters]));
   const priceLines = new Set(mine.filter((c) => c.type === 'PRICE' && c.amount.gt(0)).map((c) => c.resultLineId));
   const totals: MyCommissionTotals = {
-    approved: amountOf(mine).toFixed(2),
-    locked: amountOf(mine.filter((c) => lockedIds.has(c.runId))).toFixed(2),
+    locked: amountOf(mine).toFixed(2),
     volume: amountOf(mine, 'VOLUME').toFixed(2),
     price: amountOf(mine, 'PRICE').toFixed(2),
     lineCount: litersByLine.size,
     liters: sum(litersByLine.values()).toFixed(2),
     priceLineCount: priceLines.size,
-    approvedWeeks: inMonth.length,
     lockedWeeks: lockedIds.size,
   };
 

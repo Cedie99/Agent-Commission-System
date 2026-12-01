@@ -38,6 +38,7 @@ enum Channel {
   DL
   DR
   TB
+  PL
   RM
 }
 
@@ -107,8 +108,6 @@ enum RunStatus {
   COMPUTING
   FAILED
   DRAFT
-  SUBMITTED
-  APPROVED
   LOCKED
 }
 
@@ -165,6 +164,9 @@ model Person {
   id         String       @id @default(uuid()) @db.Uuid
   code       String       @unique
   fullName   String
+  /// Alternate names this person is known by in ERP exports (e.g. "M. Santos" for "Maria Santos"),
+  /// matched case-insensitively alongside fullName when resolving the raw report's Salesman column.
+  aliases    String[]     @default([])
   role       RoleCode
   managerId  String?      @db.Uuid
   manager    Person?      @relation("ReportingLine", fields: [managerId], references: [id])
@@ -259,7 +261,7 @@ model PricelistItem {
 /// A price is for one price list + item + unit of measure from its effective date.
 /// Prices keep ERIC6's 5 decimal places (e.g. 12.34567), so these columns are Decimal(18,5).
 /// Reference data only: the commission engine still takes the SRP from Pricelist above
-/// (see docs/open-questions.md #20, #21).
+/// (see docs/open-questions.md #24, #25).
 model ErpPriceListItem {
   id              String      @id @default(uuid()) @db.Uuid
   priceList       String /// ERIC6 "Price List Description", e.g. SAMPLE SRP
@@ -358,10 +360,13 @@ model ImportBatch {
   errorCount     Int            @default(0)
   duplicateCount Int            @default(0)
   errors         Json           @default("[]") /// file-level + summary errors
+  /// ReportSelectionStats (packages/shared/src/collection-report.ts) for deposit-collection uploads.
+  reportStats    Json?
   createdAt      DateTime       @default(now())
   committedAt    DateTime?
 
   rows           ImportRow[]
+  reportLines    CollectionReportLine[]
   invoiceLines   SalesInvoiceLine[]
   collections    Collection[]
   exceptions     ExceptionItem[]
@@ -385,6 +390,50 @@ model ImportRow {
   @@unique([batchId, rowNo])
 }
 
+/// One line of the generated Deposit Collection report (packages/shared/src/collection-report.ts): an
+/// invoice line's latest payment row from an upload's raw ERIC6 export, text kept verbatim. Packaging,
+/// Volume, Official and TP are computed when read, so they follow Finance's adjustments and the AGENT list.
+model CollectionReportLine {
+  id              String      @id @default(uuid()) @db.Uuid
+  batchId         String      @db.Uuid
+  batch           ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  /// Row number in the uploaded sheet.
+  sourceRowNo     Int
+  /// 'YYYY-MM' of orDate: the report month.
+  month           String
+  invoiceDate     DateTime    @db.Date
+  invoiceNo       String
+  customerName    String
+  itemNumber      String
+  itemDescription String
+  quantity        Decimal     @db.Decimal(18, 4)
+  amount          Decimal     @db.Decimal(18, 4)
+  orDate          DateTime    @db.Date
+  orNo            String
+  salesman        String
+  priceList       String
+  /// CreditMemoRef[]: credit memos ERIC6 shows against this line. Flagged for Finance to review.
+  creditMemos     Json        @default("[]")
+  /// Finance's manual adjustments (e.g. for a credit memo). null = use the export's value.
+  adjQuantity     Decimal?    @db.Decimal(18, 4)
+  adjAmount       Decimal?    @db.Decimal(18, 4)
+  excluded        Boolean     @default(false)
+  note            String?
+  adjustedById    String?     @db.Uuid
+  adjustedAt      DateTime?
+
+  @@unique([batchId, sourceRowNo])
+  @@index([batchId, month, orDate])
+}
+
+/// The AGENT / TYPE list Finance keeps beside the monthly report; TP looks each customer up in it.
+model ReportAgent {
+  id       String @id @default(uuid()) @db.Uuid
+  position Int    @unique
+  name     String
+  type     String
+}
+
 // ───────────────────────────── transactions ─────────────────────────────
 
 /// One ERIC6 invoice line. Customer-derived fields (channel, accountType, payees) are
@@ -392,7 +441,7 @@ model ImportRow {
 model SalesInvoiceLine {
   id                       String      @id @default(uuid()) @db.Uuid
   batchId                  String      @db.Uuid
-  batch                    ImportBatch @relation(fields: [batchId], references: [id])
+  batch                    ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
   invoiceNo                String
   lineNo                   Int
   invoiceDate              DateTime    @db.Date
@@ -402,7 +451,7 @@ model SalesInvoiceLine {
   product                  Product     @relation(fields: [productId], references: [id])
   channel                  Channel
   accountType              AccountType
-  statedTermDays           Int
+  statedTermDays           Int?
   qty                      Decimal     @db.Decimal(18, 4)
   liters                   Decimal     @db.Decimal(18, 4)
   unitPrice                Decimal     @db.Decimal(18, 4)
@@ -424,7 +473,7 @@ model SalesInvoiceLine {
 model Collection {
   id          String           @id @default(uuid()) @db.Uuid
   batchId     String           @db.Uuid
-  batch       ImportBatch      @relation(fields: [batchId], references: [id])
+  batch       ImportBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
   invoiceNo   String
   reference   String
   checkNo     String           @default("") /// "" for cash, so the unique key works
@@ -456,10 +505,6 @@ model ComputeRun {
   notes           String?
   createdById     String     @db.Uuid
   createdAt       DateTime   @default(now())
-  submittedById   String?    @db.Uuid
-  submittedAt     DateTime?
-  approvedById    String?    @db.Uuid
-  approvedAt      DateTime?
   lockedById      String?    @db.Uuid
   lockedAt        DateTime?
   updatedAt       DateTime   @updatedAt
@@ -476,7 +521,7 @@ model ComputeResultLine {
   runId              String           @db.Uuid
   run                ComputeRun       @relation(fields: [runId], references: [id], onDelete: Cascade)
   salesInvoiceLineId String           @db.Uuid
-  salesInvoiceLine   SalesInvoiceLine @relation(fields: [salesInvoiceLineId], references: [id])
+  salesInvoiceLine   SalesInvoiceLine @relation(fields: [salesInvoiceLineId], references: [id], onDelete: Cascade)
   invoiceNo          String
   lineNo             Int
   status             ResultStatus

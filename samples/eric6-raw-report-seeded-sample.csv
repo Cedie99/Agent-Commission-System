@@ -1,0 +1,5 @@
+Customer Name,Invoice No.,Invoice Date,Item Number,Item Description,Quantity,Unit Conversion,Amount,OR/CR Date,OR No.,Salesman,Price List
+Sample End-User Manufacturing Corp.,DMY000090001,2026-09-01,LUB-0018,Hydraulic Oil AW68 P18,10,0,19500.00,2026-09-15,AR000101,In House/ In House/ M. Santos,DRO PLATINUM DEALER
+Sample Dealer Auto Supply,DMY000090002,2026-09-02,LUB-0004,Engine Oil SAE 40 12X1,20,0,17000.00,2026-09-20,AR000102,In House/ In House/ M. Santos,DRO PLATINUM DEALER
+Sample Distributor Trading,DMY000090003,2026-09-03,LUB-0001,Engine Oil SAE 40 24X1,5,0,1250.00,2026-09-25,AR000103,In House/ In House/ E. Onnagan,COMET DISTRIBUTOR
+Sample Raw Material Buyer,DMY000090004,2026-09-04,CHM-0020,Base Oil SN150 D200,8,0,12000.00,2026-09-18,AR000104,In House/ In House/ M. Santos,RAW MATERIAL

@@ -1,23 +1,20 @@
 /**
- * Pure import helpers (no DB): read a sheet, map headers via config, validate rows with Zod,
- * resolve references from pre-loaded lookup maps, detect duplicates.
+ * Pure import helpers (no DB): read a sheet (streamed when the file allows), map headers via config,
+ * validate price list rows with Zod, plan price list changes, detect duplicates. The deposit collection
+ * report's rules live in packages/shared/src/collection-report.ts.
  */
 import ExcelJS from 'exceljs';
 import { Readable } from 'node:stream';
 import {
-  collectionRowSchema,
   D,
   FIELDS_BY_TYPE,
   formatDecimal,
   priceDecimals,
   priceListRowSchema,
-  salesRowSchema,
-  type CollectionRow,
   type ImportMappingConfig,
   type ImportRowError,
   type ImportType,
   type PriceListRow,
-  type SalesRow,
 } from '@ocs/shared';
 
 export interface Sheet {
@@ -189,11 +186,10 @@ export interface ValidatedRow<T> {
   errors: ImportRowError[];
 }
 
-export function validateRows(type: 'SALES', sheet: Sheet, index: Record<string, number>, cfg: ImportMappingConfig): ValidatedRow<SalesRow>[];
-export function validateRows(type: 'COLLECTIONS', sheet: Sheet, index: Record<string, number>, cfg: ImportMappingConfig): ValidatedRow<CollectionRow>[];
 export function validateRows(type: 'PRICELIST', sheet: Sheet, index: Record<string, number>, cfg: ImportMappingConfig): ValidatedRow<PriceListRow>[];
-export function validateRows(type: ImportType, sheet: Sheet, index: Record<string, number>, cfg: ImportMappingConfig): ValidatedRow<SalesRow | CollectionRow | PriceListRow>[] {
-  const schema = type === 'SALES' ? salesRowSchema(cfg.trueValues) : type === 'COLLECTIONS' ? collectionRowSchema() : priceListRowSchema(cfg.trueValues);
+export function validateRows(type: ImportType, sheet: Sheet, index: Record<string, number>, cfg: ImportMappingConfig): ValidatedRow<PriceListRow>[] {
+  if (type !== 'PRICELIST') throw new Error(`No mapped row validation for ${type} imports`);
+  const schema = priceListRowSchema(cfg.trueValues);
   return sheet.rows.map(([rowNo, cells]) => {
     const raw: Record<string, unknown> = {};
     for (const [field, i] of Object.entries(index)) raw[field] = cells[i] ?? null;
@@ -209,105 +205,7 @@ export function validateRows(type: ImportType, sheet: Sheet, index: Record<strin
   });
 }
 
-// ───────────── reference resolution ─────────────
-
-export interface SalesRefs {
-  customers: Map<string, { id: string; channel: string; accountType: string; asId: string | null; ssId: string | null; smId: string | null }>;
-  products: Map<string, { id: string; litersPerUnit: string }>;
-  people: Map<string, string>; // code → id
-  /** (productId, invoiceDate) → SRP or null */
-  srp: (productId: string, invoiceDate: string) => string | null;
-}
-
-export interface ResolvedSalesLine {
-  invoiceNo: string;
-  lineNo: number;
-  invoiceDate: string;
-  customerId: string;
-  customerCode: string;
-  productId: string;
-  productCode: string;
-  channel: string;
-  accountType: string;
-  statedTermDays: number;
-  qty: string;
-  liters: string;
-  litersSource: 'FILE' | 'PRODUCT';
-  unitPrice: string;
-  pricelistPrice: string | null;
-  pricelistSource: 'FILE' | 'PRICELIST' | 'NONE';
-  approvedStandardDiscount: boolean;
-  invoiceTotal: string | null;
-  asId: string | null;
-  ssId: string | null;
-  smId: string | null;
-  warnings: string[];
-}
-
-export function resolveSalesRow(r: SalesRow, rowNo: number, refs: SalesRefs): { line?: ResolvedSalesLine; errors: ImportRowError[] } {
-  const errors: ImportRowError[] = [];
-  const cust = refs.customers.get(r.customerCode!);
-  if (!cust) errors.push({ rowNo, field: 'customerCode', message: `Unknown customer code "${r.customerCode}"` });
-  const prod = refs.products.get(r.productCode!);
-  if (!prod) errors.push({ rowNo, field: 'productCode', message: `Unknown product code "${r.productCode}"` });
-  const person = (code: string | null, field: string) => {
-    if (!code) return undefined;
-    const id = refs.people.get(code);
-    if (!id) errors.push({ rowNo, field, message: `Unknown person code "${code}"` });
-    return id ?? null;
-  };
-  const asOverride = person(r.asCode, 'asCode');
-  const ssOverride = person(r.ssCode, 'ssCode');
-  const smOverride = person(r.smCode, 'smCode');
-  if (errors.length || !cust || !prod) return { errors };
-
-  const warnings: string[] = [];
-  const liters = r.liters ?? D(r.qty!).times(D(prod.litersPerUnit)).toFixed(4);
-  let pricelistPrice = r.pricelistPrice;
-  let pricelistSource: ResolvedSalesLine['pricelistSource'] = 'FILE';
-  if (pricelistPrice === null) {
-    pricelistPrice = refs.srp(prod.id, r.invoiceDate!);
-    pricelistSource = pricelistPrice === null ? 'NONE' : 'PRICELIST';
-    if (pricelistPrice === null) warnings.push('No pricelist price found for the invoice date (will be an exception unless the channel is RM)');
-  }
-  if (D(r.qty!).isNegative()) warnings.push('Negative quantity (return/credit memo) — will be held as an exception');
-  return {
-    errors: [],
-    line: {
-      invoiceNo: r.invoiceNo!,
-      lineNo: r.lineNo!,
-      invoiceDate: r.invoiceDate!,
-      customerId: cust.id,
-      customerCode: r.customerCode!,
-      productId: prod.id,
-      productCode: r.productCode!,
-      channel: r.channel ?? cust.channel,
-      accountType: cust.accountType,
-      statedTermDays: r.statedTermDays!,
-      qty: r.qty!,
-      liters,
-      litersSource: r.liters ? 'FILE' : 'PRODUCT',
-      unitPrice: r.unitPrice!,
-      pricelistPrice,
-      pricelistSource,
-      approvedStandardDiscount: r.approvedStandardDiscount,
-      invoiceTotal: r.invoiceTotal,
-      asId: asOverride !== undefined ? asOverride : cust.asId,
-      ssId: ssOverride !== undefined ? ssOverride : cust.ssId,
-      smId: smOverride !== undefined ? smOverride : cust.smId,
-      warnings,
-    },
-  };
-}
-
 // ───────────── duplicates ─────────────
-
-export function salesKey(r: { invoiceNo: string | null; lineNo: number | null }) {
-  return `${r.invoiceNo}#${r.lineNo}`;
-}
-export function collectionKey(r: { invoiceNo: string | null; reference: string | null; checkNo: string | null }) {
-  return `${r.invoiceNo}#${r.reference}#${r.checkNo ?? ''}`;
-}
 
 export function priceListKey(r: { priceList: string | null; itemCode: string | null; unit: string | null; effectiveFrom: string | null }) {
   return `${r.priceList}#${r.itemCode}#${r.unit}#${r.effectiveFrom}`;
@@ -442,4 +340,20 @@ export function duplicatesWithinFile<T>(rows: { rowNo: number; parsed: T | null 
     else first.set(k, r.rowNo);
   }
   return dup;
+}
+
+// ───────────── ERIC6 deposit collection report ─────────────
+
+/** The raw ERIC6 report's sheet name. A workbook that has it (e.g. Finance's own workbook) is read from that sheet, any other from its first sheet. */
+export const RAW_SHEET_NAME = 'Page 1';
+
+/** The deposit collection report: header row 1 of "Page 1" (or the first sheet / the CSV), streamed when the file allows. */
+export async function readRawReportSheet(buffer: Buffer, fileName: string): Promise<Sheet & { sheetName: string }> {
+  if (/\.csv$/i.test(fileName)) return { ...(await readSheet(buffer, fileName, { headerRow: 1 })), sheetName: '' };
+  try {
+    return { ...(await readSheet(buffer, fileName, { sheet: RAW_SHEET_NAME, headerRow: 1 })), sheetName: RAW_SHEET_NAME };
+  } catch (e) {
+    if (!(e instanceof SheetNotFound)) throw e;
+    return { ...(await readSheet(buffer, fileName, { sheet: 1, headerRow: 1 })), sheetName: 'the first sheet' };
+  }
 }

@@ -3,7 +3,7 @@ import { buildInvoiceContexts, type CollectionInput, type InvoiceLineInput } fro
 import { D, runTypeFor, ZERO } from '@ocs/shared';
 import { monthBounds, monthOf, summarizeMonth, waitingInvoices, weekday, weekSlots, type MonthRun, type MyComponent } from '../src/my-commission/summary';
 
-const run = (id: string, periodStart: string, periodEnd: string, status: MonthRun['status'] = 'APPROVED'): MonthRun => ({ id, runType: 'AS_WEEKLY', periodStart, periodEnd, status });
+const run = (id: string, periodStart: string, periodEnd: string, status: MonthRun['status'] = 'LOCKED'): MonthRun => ({ id, runType: 'AS_WEEKLY', periodStart, periodEnd, status });
 const comp = (runId: string, resultLineId: string, type: string, amount: string, liters: string): MyComponent => ({ runId, resultLineId, type, amount: D(amount), liters: D(liters) });
 
 describe('month grouping', () => {
@@ -50,38 +50,36 @@ describe('summarizeMonth', () => {
   it('foots to the sample total for AS-001 (₱11,400.00)', () => {
     const s = summarizeMonth('2026-10', [run('r1', '2026-10-05', '2026-10-11')], sample);
     expect(s.totals).toEqual({
-      approved: '11400.00',
-      locked: '0.00',
+      locked: '11400.00',
       volume: '9400.00',
       price: '2000.00',
       lineCount: 6,
       liters: '4500.00',
       priceLineCount: 1,
-      approvedWeeks: 1,
-      lockedWeeks: 0,
+      lockedWeeks: 1,
     });
     expect(s.latestRunId).toBe('r1');
     expect(s.weeks).toHaveLength(5);
-    expect(s.weeks[1]).toMatchObject({ periodStart: '2026-10-05', runId: 'r1', status: 'APPROVED', volume: '9400.00', price: '2000.00', total: '11400.00', lineCount: 6 });
+    expect(s.weeks[1]).toMatchObject({ periodStart: '2026-10-05', runId: 'r1', status: 'LOCKED', volume: '9400.00', price: '2000.00', total: '11400.00', lineCount: 6 });
     expect(s.weeks.filter((w) => w.runId === null).map((w) => w.periodStart)).toEqual(['2026-09-28', '2026-10-12', '2026-10-19', '2026-10-26']);
   });
 
-  it('counts only locked runs as final', () => {
+  it('counts two locked runs together', () => {
     const s = summarizeMonth(
       '2026-10',
-      [run('r1', '2026-10-05', '2026-10-11', 'LOCKED'), run('r2', '2026-10-12', '2026-10-18')],
+      [run('r1', '2026-10-05', '2026-10-11'), run('r2', '2026-10-12', '2026-10-18')],
       [comp('r1', 'a', 'VOLUME', '1000.0000', '10.0000'), comp('r2', 'b', 'VOLUME', '500.0000', '5.0000')],
     );
-    expect(s.totals).toMatchObject({ approved: '1500.00', locked: '1000.00', approvedWeeks: 2, lockedWeeks: 1 });
+    expect(s.totals).toMatchObject({ locked: '1500.00', lockedWeeks: 2 });
     expect(s.latestRunId).toBe('r2');
   });
 
   it('ignores a run that belongs to the neighbouring month', () => {
     const straddling = [run('r9', '2026-10-26', '2026-11-01')];
     const comps = [comp('r9', 'x', 'VOLUME', '700.0000', '7.0000')];
-    expect(summarizeMonth('2026-10', straddling, comps).totals.approved).toBe('700.00');
+    expect(summarizeMonth('2026-10', straddling, comps).totals.locked).toBe('700.00');
     const nov = summarizeMonth('2026-11', straddling, comps);
-    expect(nov.totals.approved).toBe('0.00');
+    expect(nov.totals.locked).toBe('0.00');
     expect(nov.latestRunId).toBeNull();
     expect(nov.weeks.every((w) => w.runId === null)).toBe(true);
   });
@@ -105,7 +103,7 @@ describe('summarizeMonth', () => {
   it('lists no empty weeks for a monthly-paid role', () => {
     const s = summarizeMonth('2026-10', [], [], false);
     expect(s.weeks).toEqual([]);
-    expect(s.totals.approved).toBe('0.00');
+    expect(s.totals.locked).toBe('0.00');
     expect(s.latestRunId).toBeNull();
   });
 

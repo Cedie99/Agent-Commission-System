@@ -1,21 +1,21 @@
 /**
  * The Admin dashboard: a welcome banner with the two everyday actions (create a user, change a password),
- * the system at a glance, every edit page, and the latest changes. Each part says what it's for.
+ * the system at a glance, every edit page, the latest uploads and the latest changes. Each part says what it's for.
+ * Commission (runs, exceptions, commission totals) is hidden for now; GET /admin/overview still returns it.
  */
 import { Link } from '@tanstack/react-router';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
-  Banknote,
   Building2,
   Calculator,
   ChevronRight,
   History,
   KeyRound,
-  ListChecks,
   Package,
   Percent,
   Settings,
   Sparkle,
+  Tags,
   TriangleAlert,
   Upload,
   UserCog,
@@ -24,31 +24,33 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useState } from 'react';
-import { commissionTeam, formatPHP, isPayeeScoped, type AdminActivityView, type AdminOverviewView } from '@ocs/shared';
+import { commissionTeam, isPayeeScoped, type AdminActivityView, type AdminOverviewView, type ImportBatchView } from '@ocs/shared';
+import { LatestImportsCard } from '@/components/app/latest-imports';
 import { StatTile } from '@/components/app/stat-tile';
 import { PasswordDialog, UserDialog, useUsers } from '@/components/app/user-dialogs';
 import { Button } from '@/components/ui/button';
-import { Alert, Card, Select } from '@/components/ui/primitives';
+import { Alert, Card } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { getSession } from '@/lib/auth';
-import { fmtDateTime, monthLabel, plural, recentMonths, timeAgo } from '@/lib/utils';
+import { fmtDateTime, plural, timeAgo } from '@/lib/utils';
 
 /** Every page where Admin changes what the system uses, in plain words. Icons match the side menu. */
 const FEATURES: { to: string; label: string; text: string; icon: LucideIcon }[] = [
   { to: '/users', label: 'Users', text: 'Sign-in accounts, roles and access', icon: UserCog },
-  { to: '/people', label: 'People', text: 'Sales and RSR team members, and who they report to', icon: Users },
-  { to: '/customers', label: 'Customers', text: 'ERIC6 customers, channel and account type', icon: Building2 },
-  { to: '/products', label: 'Products', text: 'ERIC6 products, liters per unit and category', icon: Package },
-  { to: '/rates', label: 'Rates & Pricelists', text: 'Commission rates and list prices (SRP)', icon: Percent },
-  { to: '/settings', label: 'Settings', text: 'Engine rules, and how import files are read', icon: Settings },
+  { to: '/imports', label: 'Imports', text: 'Upload the ERIC6 deposit collection report and get the monthly sheet', icon: Upload },
+  { to: '/price-list-items', label: 'Price List Items', text: 'Import ERIC6 price lists and look up saved prices', icon: Tags },
+  { to: '/settings', label: 'Settings', text: 'AGENT / TYPE list, and how price list files are read', icon: Settings },
 ];
 
-const TRANSITION_LABELS: Record<string, string> = { SUBMITTED: 'Submitted a run', APPROVED: 'Approved a run', LOCKED: 'Locked a run', DRAFT: 'Returned a run to draft' };
+const TRANSITION_LABELS: Record<string, string> = { LOCKED: 'Finalized (locked) a run' };
 const ACTION_LABELS: Record<string, string> = {
   'run.create': 'Created a run',
   'run.recompute': 'Recalculated a run',
   'import.commit': 'Committed an import',
   'import.discard': 'Discarded an import',
+  'import.delete': 'Deleted an import',
+  'report.adjust': 'Adjusted a report line',
+  'reportAgents.set': 'Changed the AGENT / TYPE list',
   'exception.resolve': 'Resolved an exception',
   'customer.create': 'Added a customer',
   'customer.update': 'Updated a customer',
@@ -74,6 +76,8 @@ const activityLabel = (a: AdminActivityView) => (a.action === 'run.transition' ?
 const ACTIVITY_ICONS: Record<string, LucideIcon> = {
   run: Calculator,
   import: Upload,
+  report: Upload,
+  reportAgents: Settings,
   exception: TriangleAlert,
   customer: Building2,
   person: Users,
@@ -88,41 +92,25 @@ const ACTIVITY_ICONS: Record<string, LucideIcon> = {
 export function AdminDashboard() {
   const [creating, setCreating] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
-  const [month, setMonth] = useState<string>();
-  const overview = useQuery({
-    queryKey: ['admin-overview', month ?? 'latest'],
-    queryFn: () => api<AdminOverviewView>(`/admin/overview${month ? `?month=${month}` : ''}`),
-    placeholderData: keepPreviousData,
-  });
+  const overview = useQuery({ queryKey: ['admin-overview', 'latest'], queryFn: () => api<AdminOverviewView>('/admin/overview') });
   const v = overview.data;
-  const months = v ? [...new Set([v.month, ...recentMonths(12)])].sort().reverse() : [];
 
   return (
     <div className="mx-auto flex max-w-[1400px] flex-col gap-6">
       <Welcome onCreateUser={() => setCreating(true)} onChangePassword={() => setChangingPassword(true)} />
 
       <section>
-        <SectionTitle title="At a glance" text="Commission is for the month you pick; the other numbers are as of now. Click a number to open its page.">
-          {v && (
-            <div className="flex items-center gap-2">
-              <label htmlFor="admin-month" className="text-xs text-muted-foreground">
-                Month
-              </label>
-              <Select id="admin-month" value={v.month} onChange={(e) => setMonth(e.target.value)} className="w-40 bg-card">
-                {months.map((m) => (
-                  <option key={m} value={m}>
-                    {monthLabel(m)}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          )}
-        </SectionTitle>
+        <SectionTitle title="At a glance" text="As of now. Click a number to open its page." />
         {overview.error ? <Alert>{overview.error.message}</Alert> : <AtAGlance view={v} />}
       </section>
 
       <div className="grid gap-6 xl:grid-cols-[3fr_2fr]">
         <section>
+        <SectionTitle title="Latest uploads" text="ERIC6 files people uploaded, newest first, and the report month each one produced." />
+        <LatestImportsCard />
+      </section>
+
+      <section>
           <SectionTitle title="Edit features" text="Change the data and rules the system uses. Each one opens its own page." />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-2">
             {FEATURES.map((f) => (
@@ -234,50 +222,46 @@ function SectionTitle({ title, text, children }: { title: string; text: string; 
 /** Four numbers, each opening its page. Runs and exceptions carry a status (icon and word) when they need someone. */
 function AtAGlance({ view: v }: { view: AdminOverviewView | undefined }) {
   const users = useUsers();
+  const deposits = useQuery({ queryKey: ['imports', 'COLLECTIONS'], queryFn: () => api<ImportBatchView[]>('/imports?type=COLLECTIONS') });
+  const priceLists = useQuery({ queryKey: ['imports', 'PRICELIST'], queryFn: () => api<ImportBatchView[]>('/imports?type=PRICELIST') });
   const tile = 'block rounded-lg transition hover:-translate-y-px hover:shadow-md';
 
   if (!v) {
     return (
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => (
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {[0, 1, 2].map((i) => (
           <Card key={i} className="h-[132px] animate-pulse bg-muted/60" />
         ))}
       </div>
     );
   }
 
-  const c = v.commission;
-  const n = v.runs.counts;
-  const waiting = (['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT', 'SUBMITTED', 'APPROVED'] as const).reduce((sum, s) => sum + (n[s] ?? 0), 0);
-  const calculating = (n.QUEUED ?? 0) + (n.COMPUTING ?? 0);
-  const waitingSub = [n.DRAFT && `${n.DRAFT} to submit`, n.SUBMITTED && `${n.SUBMITTED} to approve`, n.APPROVED && `${n.APPROVED} to lock`, n.FAILED && `${n.FAILED} failed`, calculating && `${calculating} calculating`]
-    .filter(Boolean)
-    .join(' · ');
   const active = (users.data ?? []).filter((u) => u.isActive);
   const team = active.filter((u) => commissionTeam(u.roles) !== null && isPayeeScoped(u.roles)).length;
   const disabled = (users.data?.length ?? 0) - active.length;
+  const reports = (deposits.data ?? []).filter((b) => b.reportStats);
+  const failed = (deposits.data ?? []).filter((b) => b.status === 'FAILED').length;
+  const committed = (priceLists.data ?? []).filter((b) => b.status === 'COMMITTED').length;
+  const waitingPl = (priceLists.data ?? []).filter((b) => b.status === 'VALIDATED').length;
 
   return (
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <Link to="/runs" className={tile}>
-        <StatTile icon={Banknote} label="Approved commission" value={formatPHP(c.approved)} sub={`${monthLabel(v.month)} · ${plural(c.approvedRuns, 'run')} approved or locked`} />
-      </Link>
-      <Link to="/runs" className={tile}>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+      <Link to="/imports" className={tile}>
         <StatTile
-          icon={ListChecks}
-          label="Runs needing action"
-          value={String(waiting)}
-          status={waiting === 0 ? { tone: 'good', label: 'All locked' } : { tone: 'warning', label: 'Waiting' }}
-          sub={waiting === 0 ? 'Nothing to submit, approve or lock' : waitingSub}
+          icon={Upload}
+          label="Deposit collection uploads"
+          value={deposits.isLoading ? '…' : String(reports.length)}
+          status={failed === 0 ? undefined : { tone: 'warning', label: `${failed} failed` }}
+          sub={reports.length ? `Latest: ${reports[0]!.fileName}` : 'Nothing uploaded yet'}
         />
       </Link>
-      <Link to="/exceptions" className={tile}>
+      <Link to="/price-list-items" className={tile}>
         <StatTile
-          icon={TriangleAlert}
-          label="Open exceptions"
-          value={String(v.exceptions.open)}
-          status={v.exceptions.open === 0 ? { tone: 'good', label: 'All clear' } : { tone: 'critical', label: 'Needs fixing' }}
-          sub={v.exceptions.open === 0 ? 'No lines are held' : 'Those lines are held at ₱0 until fixed'}
+          icon={Tags}
+          label="Price list imports"
+          value={priceLists.isLoading ? '…' : String(committed)}
+          status={waitingPl === 0 ? undefined : { tone: 'warning', label: `${waitingPl} to commit` }}
+          sub={`${plural(committed, 'import')} saved${waitingPl ? ` · ${waitingPl} waiting for review` : ''}`}
         />
       </Link>
       <Link to="/users" className={tile}>

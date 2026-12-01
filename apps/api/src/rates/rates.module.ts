@@ -96,7 +96,7 @@ export class RatesService {
     return this.tableView(t);
   }
 
-  /** Replace a table's header + entries. Refused if any APPROVED/LOCKED run used it — create a new version instead. */
+  /** Replace a table's header + entries. Refused if any LOCKED run used it — create a new version instead. */
   async updateTable(id: string, dto: RateTableDto, user: RequestUser) {
     const before = await this.prisma.rateTable.findUnique({ where: { id }, include: { entries: true } });
     if (!before) throw new NotFoundException();
@@ -306,7 +306,7 @@ export class RatesService {
 
   private async usedByFinalRuns(entryIds: string[]): Promise<boolean> {
     if (!entryIds.length) return false;
-    const runs = await this.prisma.computeRun.findMany({ where: { status: { in: ['APPROVED', 'LOCKED'] } }, select: { rulesetSnapshot: true } });
+    const runs = await this.prisma.computeRun.findMany({ where: { status: 'LOCKED' }, select: { rulesetSnapshot: true } });
     return runs.some((r) => {
       const s = JSON.stringify(r.rulesetSnapshot ?? '');
       return entryIds.some((id) => s.includes(id));

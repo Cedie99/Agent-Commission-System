@@ -1,24 +1,6 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  BookOpen,
-  Calculator,
-  ChevronRight,
-  FileText,
-  LayoutDashboard,
-  List,
-  LogOut,
-  Package,
-  Percent,
-  Settings,
-  Tags,
-  TriangleAlert,
-  Upload,
-  Users,
-  UserCog,
-  Building2,
-  type LucideIcon,
-} from 'lucide-react';
+import { ChevronRight, LayoutDashboard, LogOut, Settings, Tags, Upload, UserCog, type LucideIcon } from 'lucide-react';
 import { commissionTeam, type Permission } from '@ocs/shared';
 import { can, getSession, isAgentView, setSession } from '@/lib/auth';
 import { cn } from '@/lib/utils';
@@ -36,11 +18,7 @@ interface NavItem {
 const AGENT_NAV: { section: string; items: NavItem[] }[] = [
   {
     section: 'My commission',
-    items: [
-      { to: '/', label: 'Dashboard', icon: LayoutDashboard, perm: 'dashboard:read' },
-      { to: '/runs', label: 'My weeks', icon: List, perm: 'runs:read' },
-      { to: '/statements', label: 'Statements', icon: FileText, perm: 'statements:read', tag: 'soon' },
-    ],
+    items: [{ to: '/', label: 'Dashboard', icon: LayoutDashboard, perm: 'dashboard:read' }],
   },
 ];
 
@@ -51,19 +29,6 @@ const NAV: { section: string; items: NavItem[] }[] = [
     items: [
       { to: '/imports', label: 'Imports', icon: Upload, perm: 'imports:read' },
       { to: '/price-list-items', label: 'Price List Items', icon: Tags, perm: 'imports:read' },
-      { to: '/customers', label: 'Customers', icon: Building2, perm: 'customers:read' },
-      { to: '/products', label: 'Products', icon: Package, perm: 'customers:read' },
-      { to: '/people', label: 'People', icon: Users, perm: 'people:read' },
-      { to: '/rates', label: 'Rates & Pricelists', icon: Percent, perm: 'rates:read' },
-    ],
-  },
-  {
-    section: 'Commissions',
-    items: [
-      { to: '/runs', label: 'Compute Runs', icon: Calculator, perm: 'runs:read' },
-      { to: '/exceptions', label: 'Exceptions', icon: TriangleAlert, perm: 'exceptions:read' },
-      { to: '/statements', label: 'Statements', icon: FileText, perm: 'statements:read' },
-      { to: '/ledgers', label: 'Ledgers', icon: BookOpen, perm: 'ledgers:read' },
     ],
   },
   {
@@ -75,9 +40,22 @@ const NAV: { section: string; items: NavItem[] }[] = [
   },
 ];
 
+/**
+ * Commission pages, hidden from the menu for now: the import became Finance's deposit collection report,
+ * which doesn't carry the channel / product / payee data commission needs. Their code is kept for when
+ * commission is rebuilt on top of the report; listed here only so their URLs keep their permission guard.
+ */
+const HIDDEN: NavItem[] = [
+  { to: '/rates', label: 'Rates & Pricelists', icon: Settings, perm: 'rates:read' },
+  { to: '/runs', label: 'Compute Runs', icon: Settings, perm: 'runs:read' },
+  { to: '/exceptions', label: 'Exceptions', icon: Settings, perm: 'exceptions:read' },
+  { to: '/statements', label: 'Statements', icon: Settings, perm: 'statements:read' },
+  { to: '/ledgers', label: 'Ledgers', icon: Settings, perm: 'ledgers:read' },
+];
+
 /** The permission a page needs, taken from the menu so the menu and the route guard always agree. */
 export function requiredPermission(pathname: string): Permission | null {
-  const item = NAV.flatMap((s) => s.items).find((i) => i.to !== '/' && (pathname === i.to || pathname.startsWith(`${i.to}/`)));
+  const item = [...NAV.flatMap((s) => s.items), ...HIDDEN].find((i) => i.to !== '/' && (pathname === i.to || pathname.startsWith(`${i.to}/`)));
   return item?.perm ?? null;
 }
 
@@ -85,9 +63,6 @@ const CRUMBS: Record<string, string> = {
   '': 'Dashboard',
   imports: 'Imports',
   'price-list-items': 'Price List Items',
-  customers: 'Customers',
-  products: 'Products',
-  people: 'People',
   users: 'Users',
   rates: 'Rates & Pricelists',
   runs: 'Compute Runs',

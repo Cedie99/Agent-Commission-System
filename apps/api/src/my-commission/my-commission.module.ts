@@ -1,6 +1,6 @@
 import { Controller, Get, Injectable, Module, NotFoundException, Query } from '@nestjs/common';
 import { buildInvoiceContexts } from '@ocs/engine';
-import { commissionTeam, D, MyCommissionQuery, runTypeFor, ZERO, type MyCommissionView, type RunStatus, type RunType } from '@ocs/shared';
+import { commissionTeam, D, MyCommissionQuery, ZERO, type MyCommissionView, type RunStatus } from '@ocs/shared';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
 import { dateFromIso, isoDate, toD } from '../common/convert';
 import { toEngineCollection, toEngineLine } from '../common/engine-input';
@@ -10,8 +10,14 @@ import { PAYEE_VISIBLE_STATUSES } from '../compute-runs/transitions';
 import { monthBounds, monthOf, summarizeMonth, waitingInvoices, type MonthRun } from './summary';
 
 /**
- * The signed-in agent's own commission for a month. Always scoped to the caller's person
- * and to APPROVED/LOCKED runs, whatever their role, so it can't show anyone else's money.
+ * The signed-in agent's own commission for a month. Always scoped to the caller's person and to
+ * LOCKED runs (no approval step — a run is either still being worked on or final).
+ *
+ * Not scoped to a single run type: the same person can be the AS on one customer, the SS on
+ * another and the SM on a third (see docs/commission-rules.md "Who is paid") — `Person.role` is
+ * just their nominal title, not a restriction on which commissions they can earn. So this looks
+ * at every LOCKED run in the month, of any run type, and sums whatever components name this
+ * person as payee — AS_WEEKLY's Volume/Price, and eventually SP_MONTHLY's SASI/AMSI too.
  */
 @Injectable()
 export class MyCommissionService {
@@ -24,26 +30,28 @@ export class MyCommissionService {
     if (!person) throw new NotFoundException('Your person record was not found.');
     const role = await this.prisma.role.findUnique({ where: { code: person.role } });
 
-    const runType = runTypeFor(person.role);
-    const weekly = runType === 'AS_WEEKLY';
-    const month = q.month ?? (await this.latestMonth(personId, runType)) ?? isoDate(new Date()).slice(0, 7);
+    const month = q.month ?? (await this.latestMonth(personId)) ?? isoDate(new Date()).slice(0, 7);
     const { first, last } = monthBounds(month);
     const candidates = await this.prisma.computeRun.findMany({
-      where: { runType, status: { in: PAYEE_VISIBLE_STATUSES }, periodStart: { lte: dateFromIso(last) }, periodEnd: { gte: dateFromIso(first) } },
+      where: { status: { in: PAYEE_VISIBLE_STATUSES }, periodStart: { lte: dateFromIso(last) }, periodEnd: { gte: dateFromIso(first) } },
     });
     const runs: MonthRun[] = candidates
       .map((r) => ({ id: r.id, runType: r.runType, periodStart: isoDate(r.periodStart), periodEnd: isoDate(r.periodEnd), status: r.status as RunStatus }))
       .filter((r) => monthOf(r.periodStart, r.periodEnd) === month);
     const runIds = runs.map((r) => r.id);
+    // Only show the week-by-week breakdown if this person actually has an AS_WEEKLY run this month.
+    const weekly = runs.some((r) => r.runType === 'AS_WEEKLY');
 
     const [components, heldForReview, waitingForPayment] = await Promise.all([
       this.prisma.commissionComponent.findMany({
         where: { payeeId: personId, resultLine: { runId: { in: runIds } } },
         select: { type: true, amount: true, resultLineId: true, resultLine: { select: { runId: true, salesInvoiceLine: { select: { liters: true } } } } },
       }),
-      // Held lines and unpaid invoices follow the AS frozen on each invoice line, so they only apply to Account Specialists.
-      weekly ? this.prisma.computeResultLine.count({ where: { runId: { in: runIds }, status: 'EXCEPTION', salesInvoiceLine: { asId: personId } } }) : 0,
-      weekly ? this.waitingForPayment(personId) : { count: 0, items: [] },
+      // Held lines and unpaid invoices follow the AS frozen on each invoice line — scoped by
+      // asId, not by this person's nominal role, so it's correct even if they're AS on some
+      // customers and SS/SM on others.
+      this.prisma.computeResultLine.count({ where: { runId: { in: runIds }, status: 'EXCEPTION', salesInvoiceLine: { asId: personId } } }),
+      this.waitingForPayment(personId),
     ]);
 
     const summary = summarizeMonth(
@@ -68,10 +76,10 @@ export class MyCommissionService {
     };
   }
 
-  /** The month of my latest approved or locked run, so the dashboard opens where the money is. */
-  private async latestMonth(personId: string, runType: RunType): Promise<string | null> {
+  /** The month of my latest locked run (any run type), so the dashboard opens where the money is. */
+  private async latestMonth(personId: string): Promise<string | null> {
     const run = await this.prisma.computeRun.findFirst({
-      where: { runType, status: { in: PAYEE_VISIBLE_STATUSES }, resultLines: { some: { components: { some: { payeeId: personId } } } } },
+      where: { status: { in: PAYEE_VISIBLE_STATUSES }, resultLines: { some: { components: { some: { payeeId: personId } } } } },
       orderBy: [{ periodEnd: 'desc' }, { periodStart: 'desc' }],
       select: { periodStart: true, periodEnd: true },
     });
