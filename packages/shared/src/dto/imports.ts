@@ -79,10 +79,29 @@ export const COLLECTION_IMPORT_FIELDS: ImportFieldDef[] = [
   { field: 'collectionDate', label: 'OR / CR Date', required: false, kind: 'date' },
 ];
 
+/** ERIC6 "Price List Item" export: one price per price list + item + unit of measure + effective date. */
+export const PRICELIST_FIELDS: ImportFieldDef[] = [
+  { field: 'priceList', label: 'Price List', required: true, kind: 'string', help: 'ERIC6 price list description, e.g. SAMPLE SRP' },
+  { field: 'itemCode', label: 'Item Number', required: true, kind: 'string', help: 'ERIC6 item number' },
+  { field: 'itemDescription', label: 'Item Description', required: false, kind: 'string' },
+  { field: 'effectiveFrom', label: 'Effective From', required: true, kind: 'date' },
+  { field: 'unit', label: 'U/M', required: true, kind: 'string', help: 'Unit of measure the price is for (BOX, PAIL, DRUM…)' },
+  { field: 'unitPrice', label: 'Unit Price', required: true, kind: 'decimal', help: 'Kept to 5 decimal places, as in ERIC6' },
+  { field: 'discount1', label: 'Discount 1', required: false, kind: 'decimal' },
+  { field: 'discount2', label: 'Discount 2', required: false, kind: 'decimal' },
+  { field: 'discount3', label: 'Discount 3', required: false, kind: 'decimal' },
+  { field: 'priceBreak', label: 'Price Break', required: false, kind: 'bool' },
+  { field: 'remarks', label: 'Remarks', required: false, kind: 'string' },
+];
+
 export const FIELDS_BY_TYPE: Record<ImportType, ImportFieldDef[]> = {
   SALES: SALES_FIELDS,
   COLLECTIONS: COLLECTION_IMPORT_FIELDS,
+  PRICELIST: PRICELIST_FIELDS,
 };
+
+/** Decimal places kept for ERIC6 price list prices and discounts (ERIC6 shows 5, e.g. 12.34567). */
+export const PRICELIST_DP = 5;
 
 export const ImportMappingConfig = z.object({
   /** Worksheet name or 1-based index. Default: first sheet. */
@@ -102,20 +121,20 @@ export const CreateImportDto = z.object({
 });
 
 // ---------- row validation ----------
-const decimalCell = (label: string) =>
+const decimalCell = (label: string, dp = 4) =>
   z.unknown().transform((v, ctx) => {
     try {
-      const d = D.fromExcel(v);
+      const d = D.fromExcel(v, dp);
       if (d === null) return null;
-      return d.toFixed(4);
+      return d.toFixed(dp);
     } catch {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${label}: not a number (${String(v)})` });
       return z.NEVER;
     }
   });
 
-const requiredDecimal = (label: string) =>
-  decimalCell(label).refine((v) => v !== null, { message: `${label} is required` });
+const requiredDecimal = (label: string, dp = 4) =>
+  decimalCell(label, dp).refine((v) => v !== null, { message: `${label} is required` });
 
 const dateCell = (label: string, required: boolean) =>
   z.unknown().transform((v, ctx) => {
@@ -299,6 +318,52 @@ export function collectionRowSchema() {
 }
 export type CollectionRow = z.infer<ReturnType<typeof collectionRowSchema>>;
 
+export function priceListRowSchema(trueValues: string[]) {
+  return z
+    .object({
+      priceList: stringCell('Price List', true),
+      itemCode: stringCell('Item Number', true),
+      itemDescription: stringCell('Item Description', false),
+      effectiveFrom: dateCell('Effective From', true),
+      unit: stringCell('U/M', true),
+      unitPrice: requiredDecimal('Unit Price', PRICELIST_DP),
+      discount1: decimalCell('Discount 1', PRICELIST_DP),
+      discount2: decimalCell('Discount 2', PRICELIST_DP),
+      discount3: decimalCell('Discount 3', PRICELIST_DP),
+      priceBreak: boolCell(trueValues),
+      remarks: stringCell('Remarks', false),
+    })
+    .superRefine((r, ctx) => {
+      for (const k of ['unitPrice', 'discount1', 'discount2', 'discount3'] as const) {
+        const v = r[k];
+        if (v !== null && D(v).isNegative()) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [k], message: `${k === 'unitPrice' ? 'Unit Price' : `Discount ${k.slice(-1)}`} cannot be negative` });
+      }
+    });
+}
+export type PriceListRow = z.infer<ReturnType<typeof priceListRowSchema>>;
+
+/** A stored ERIC6 price list row (Price List Items → Saved prices). Prices are 5 dp strings. */
+export interface ErpPriceListItemView {
+  id: string;
+  priceList: string;
+  itemCode: string;
+  itemDescription: string | null;
+  unit: string;
+  effectiveFrom: string;
+  unitPrice: string;
+  discount1: string;
+  discount2: string;
+  discount3: string;
+  priceBreak: boolean;
+  remarks: string | null;
+}
+
+export interface ErpPriceListSummary {
+  name: string;
+  rowCount: number;
+  latestEffectiveFrom: string;
+}
+
 export interface ImportRowError {
   rowNo: number;
   field?: string;
@@ -318,4 +383,7 @@ export interface ImportBatchView {
   createdAt: string;
   committedAt: string | null;
   errors: ImportRowError[];
+  /** Price list imports (single-batch view only): rows that add a new item / change an item already saved. */
+  newCount?: number;
+  updatedCount?: number;
 }

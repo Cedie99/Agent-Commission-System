@@ -21,6 +21,12 @@ Date (the real raw report has no notion of partial payments, bounced checks or P
 `docs/open-questions.md` #23): an invoice with both is collected in full by that one row; an invoice with
 neither is `PENDING_COLLECTION` (not yet collected).
 
+`pricelist-template.{xlsx,csv}` follows the real ERIC6 "Price List Item" export layout: row 1 holds ERIC6's
+field IDs (PriceListId, ItemId…), row 2 the labels, data from row 3. The price lists are invented. Import it with
+**Price List Items → Import price list items**. It is not used by the commission run below.
+
+## Expected result: AS_WEEKLY run for 2026-10-05 → 2026-10-11 (developer-computed)
+
 | Invoice | What it shows | Status | Volume | Price |
 |---|---|---|---|---|
 | SI-1001 #1 | EU, 30d, recognized 10-06 (35 d), sold above SRP | COMPUTED · 30 days · Std | 900 L × 3.50 = 3,150.00 | 50 × 50 × 80% = 2,000.00 |

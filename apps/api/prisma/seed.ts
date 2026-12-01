@@ -172,6 +172,24 @@ const MAPPINGS = {
     },
     trueValues: ['Y', 'YES', 'TRUE', '1', 'X'],
   },
+  // ERIC6 "Price List Item" export (.xlsm): row 1 holds field IDs (PriceListId, ItemId…), row 2 the labels.
+  PRICELIST: {
+    headerRow: 2,
+    columns: {
+      priceList: ['Price List Description', 'PriceListId', 'Price List'],
+      itemCode: ['Item Number', 'ItemId', 'Item Code'],
+      itemDescription: ['Item Description', 'ItemDescription'],
+      effectiveFrom: ['Effective From', 'EffectiveFrom'],
+      unit: ['U/M', 'UmId', 'UOM', 'Unit'],
+      unitPrice: ['Unit Price', 'UnitPrice'],
+      discount1: ['Discount 1', 'Discount1'],
+      discount2: ['Discount 2', 'Discount2'],
+      discount3: ['Discount 3', 'Discount3'],
+      priceBreak: ['Price Break', 'PriceBreak'],
+      remarks: ['Remarks'],
+    },
+    trueValues: ['Y', 'YES', 'TRUE', '1', 'X'],
+  },
 } as const;
 
 async function main() {
@@ -307,7 +325,7 @@ async function main() {
   }
 
   // Import mappings
-  for (const [importType, config] of Object.entries(MAPPINGS) as ['SALES' | 'COLLECTIONS', unknown][]) {
+  for (const [importType, config] of Object.entries(MAPPINGS) as [keyof typeof MAPPINGS, unknown][]) {
     await prisma.importMapping.upsert({
       where: { importType_name: { importType, name: 'Default (sample template)' } },
       update: {},

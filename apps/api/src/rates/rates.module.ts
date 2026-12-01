@@ -1,6 +1,17 @@
 import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, Module, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { serializeRuleSet } from '@ocs/engine';
-import { PricelistDto, RateTableDto, zIsoDate, type RateTableType, type RateTableView } from '@ocs/shared';
+import { Prisma } from '@prisma/client';
+import {
+  PricelistDto,
+  RateTableDto,
+  zIsoDate,
+  zPaging,
+  type ErpPriceListItemView,
+  type ErpPriceListSummary,
+  type Paged,
+  type RateTableType,
+  type RateTableView,
+} from '@ocs/shared';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
@@ -11,6 +22,28 @@ import { RuleSetResolver } from './ruleset.resolver';
 
 const NewVersionDto = z.object({ effectiveFrom: zIsoDate, name: z.string().trim().min(1).max(200).optional() });
 type NewVersionDto = z.infer<typeof NewVersionDto>;
+
+const ErpItemsQuery = zPaging.extend({
+  priceList: z.string().trim().min(1).optional(),
+  /** Only the price in effect on this date for each price list + item + U/M. Omit for every version. */
+  asOf: z.preprocess((v) => (v === '' ? undefined : v), zIsoDate.optional()),
+});
+type ErpItemsQuery = z.infer<typeof ErpItemsQuery>;
+
+interface ErpPriceListRow {
+  id: string;
+  priceList: string;
+  itemCode: string;
+  itemDescription: string | null;
+  unit: string;
+  effectiveFrom: Date;
+  unitPrice: Prisma.Decimal;
+  discount1: Prisma.Decimal;
+  discount2: Prisma.Decimal;
+  discount3: Prisma.Decimal;
+  priceBreak: boolean;
+  remarks: string | null;
+}
 
 function dayBefore(iso: string): Date {
   const d = dateFromIso(iso);
@@ -112,6 +145,51 @@ export class RatesService {
     });
     await this.audit.log({ userId: user.id, action: 'rateTable.newVersion', entity: 'RateTable', entityId: created.id, before: { sourceId: id }, after: created });
     return this.tableView(created);
+  }
+
+  // ─────────── ERIC6 price lists (Price List Items page; reference only) ───────────
+
+  async listErpPriceLists(): Promise<ErpPriceListSummary[]> {
+    const rows = await this.prisma.erpPriceListItem.groupBy({ by: ['priceList'], _count: { _all: true }, _max: { effectiveFrom: true }, orderBy: { priceList: 'asc' } });
+    return rows.map((r) => ({ name: r.priceList, rowCount: r._count._all, latestEffectiveFrom: isoDate(r._max.effectiveFrom!) }));
+  }
+
+  async listErpPriceListItems(q: ErpItemsQuery): Promise<Paged<ErpPriceListItemView>> {
+    const conds: Prisma.Sql[] = [];
+    if (q.priceList) conds.push(Prisma.sql`"priceList" = ${q.priceList}`);
+    if (q.q) {
+      const like = `%${q.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      conds.push(Prisma.sql`("itemCode" ILIKE ${like} OR "itemDescription" ILIKE ${like})`);
+    }
+    if (q.asOf) conds.push(Prisma.sql`"effectiveFrom" <= ${q.asOf}::date`);
+    const where = conds.length ? Prisma.sql`WHERE ${Prisma.join(conds, ' AND ')}` : Prisma.empty;
+    // asOf: the latest version on or before that date for each price list + item + U/M.
+    const base = q.asOf
+      ? Prisma.sql`SELECT DISTINCT ON ("priceList", "itemCode", "unit") * FROM "ErpPriceListItem" ${where} ORDER BY "priceList", "itemCode", "unit", "effectiveFrom" DESC`
+      : Prisma.sql`SELECT * FROM "ErpPriceListItem" ${where}`;
+    const [rows, count] = await Promise.all([
+      this.prisma.$queryRaw<ErpPriceListRow[]>`SELECT * FROM (${base}) t ORDER BY "priceList", "itemCode", "unit", "effectiveFrom" DESC LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`,
+      this.prisma.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM (${base}) t`,
+    ]);
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        priceList: r.priceList,
+        itemCode: r.itemCode,
+        itemDescription: r.itemDescription,
+        unit: r.unit,
+        effectiveFrom: isoDate(r.effectiveFrom),
+        unitPrice: r.unitPrice.toFixed(5),
+        discount1: r.discount1.toFixed(5),
+        discount2: r.discount2.toFixed(5),
+        discount3: r.discount3.toFixed(5),
+        priceBreak: r.priceBreak,
+        remarks: r.remarks,
+      })),
+      total: Number(count[0]?.n ?? 0),
+      page: q.page,
+      pageSize: q.pageSize,
+    };
   }
 
   // ─────────── pricelists ───────────
@@ -271,6 +349,18 @@ export class RatesController {
   @RequirePermission('rates:write')
   newTableVersion(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(NewVersionDto)) dto: NewVersionDto, @CurrentUser() u: RequestUser) {
     return this.rates.newTableVersion(id, dto, u);
+  }
+
+  @Get('erp-price-lists')
+  @RequirePermission('rates:read')
+  listErpPriceLists() {
+    return this.rates.listErpPriceLists();
+  }
+
+  @Get('erp-price-lists/items')
+  @RequirePermission('rates:read')
+  listErpPriceListItems(@Query(new ZodPipe(ErpItemsQuery)) q: ErpItemsQuery) {
+    return this.rates.listErpPriceListItems(q);
   }
 
   @Get('pricelists')

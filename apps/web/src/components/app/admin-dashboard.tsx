@@ -1,35 +1,47 @@
-/** The Admin dashboard: commission, runs, exceptions, accounts and activity across the whole system. */
+/**
+ * The Admin dashboard: a welcome banner with the two everyday actions (create a user, change a password),
+ * the system at a glance, every edit page, and the latest changes. Each part says what it's for.
+ */
 import { Link } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import {
+  Banknote,
+  Building2,
+  Calculator,
+  ChevronRight,
+  History,
+  KeyRound,
+  ListChecks,
+  Package,
+  Percent,
+  Settings,
+  Sparkle,
+  TriangleAlert,
+  Upload,
+  UserCog,
+  UserPlus,
+  Users,
+  type LucideIcon,
+} from 'lucide-react';
 import { useState } from 'react';
-import { commissionTeam, formatPHP, isPayeeScoped, type AdminActivityView, type AdminOverviewView, type RunStatus } from '@ocs/shared';
-import { Peso, StatusBadge } from '@/components/app/format';
+import { commissionTeam, formatPHP, isPayeeScoped, type AdminActivityView, type AdminOverviewView } from '@ocs/shared';
 import { StatTile } from '@/components/app/stat-tile';
-import { Alert, Badge, Card, CardHeader, CardTitle, PageHeader, Select } from '@/components/ui/primitives';
+import { PasswordDialog, UserDialog, useUsers } from '@/components/app/user-dialogs';
+import { Button } from '@/components/ui/button';
+import { Alert, Card, Select } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
-import { fmtDateTime, fmtRange, monthLabel, plural, recentMonths, runTypeLabel } from '@/lib/utils';
+import { getSession } from '@/lib/auth';
+import { fmtDateTime, monthLabel, plural, recentMonths, timeAgo } from '@/lib/utils';
 
-/** Who acts next on a run that isn't locked yet. No approval step: Finance finalizes directly. */
-const NEXT_STEP: Partial<Record<RunStatus, string>> = {
-  QUEUED: 'Calculating…',
-  COMPUTING: 'Calculating…',
-  FAILED: 'Finance: fix the problem and recompute',
-  DRAFT: 'Finance: review and finalize',
-};
-
-/** Exception codes in plain words (docs/commission-rules.md, section 6). */
-const EXCEPTION_LABELS: Record<string, string> = {
-  UNDEFINED_RATE: 'No rate is set for the channel, pricing type and term',
-  MISSING_PRICELIST_PRICE: 'No list price (SRP) for the product on the invoice date',
-  UNKNOWN_CHANNEL: "The sales channel isn't EU, DL, DR, TB or RM",
-  UNMAPPED_STATED_TERM: "The stated term isn't mapped to a term bucket",
-  MISSING_PAYEE: 'No Account Specialist on the line',
-  NEGATIVE_QTY: 'Return or credit memo (negative quantity)',
-  OVERLAPPING_EFFECTIVE_RATES: 'Two rate versions cover the same date',
-  INVALID_INVOICE_TOTAL: 'The invoice total is zero, or its lines disagree',
-  ALREADY_PAID: 'Already paid in another run',
-  NOT_IMPLEMENTED: 'The rule is not built yet',
-};
+/** Every page where Admin changes what the system uses, in plain words. Icons match the side menu. */
+const FEATURES: { to: string; label: string; text: string; icon: LucideIcon }[] = [
+  { to: '/users', label: 'Users', text: 'Sign-in accounts, roles and access', icon: UserCog },
+  { to: '/people', label: 'People', text: 'Sales and RSR team members, and who they report to', icon: Users },
+  { to: '/customers', label: 'Customers', text: 'ERIC6 customers, channel and account type', icon: Building2 },
+  { to: '/products', label: 'Products', text: 'ERIC6 products, liters per unit and category', icon: Package },
+  { to: '/rates', label: 'Rates & Pricelists', text: 'Commission rates and list prices (SRP)', icon: Percent },
+  { to: '/settings', label: 'Settings', text: 'Engine rules, and how import files are read', icon: Settings },
+];
 
 const TRANSITION_LABELS: Record<string, string> = { LOCKED: 'Finalized (locked) a run' };
 const ACTION_LABELS: Record<string, string> = {
@@ -55,196 +67,227 @@ const ACTION_LABELS: Record<string, string> = {
   'importMapping.update': 'Updated an import mapping',
   'user.create': 'Added a sign-in account',
   'user.update': 'Updated a sign-in account',
-  'user.password': 'Reset a password',
+  'user.password': 'Changed a password',
 };
 const activityLabel = (a: AdminActivityView) => (a.action === 'run.transition' ? (TRANSITION_LABELS[a.toStatus ?? ''] ?? 'Changed a run') : (ACTION_LABELS[a.action] ?? a.action));
+/** Icon for an audit action, by the part before the dot ('user.create' → user). */
+const ACTIVITY_ICONS: Record<string, LucideIcon> = {
+  run: Calculator,
+  import: Upload,
+  exception: TriangleAlert,
+  customer: Building2,
+  person: Users,
+  product: Package,
+  rateTable: Percent,
+  pricelist: Percent,
+  setting: Settings,
+  importMapping: Settings,
+  user: UserCog,
+};
 
 export function AdminDashboard() {
+  const [creating, setCreating] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
   const [month, setMonth] = useState<string>();
-  const view = useQuery({
+  const overview = useQuery({
     queryKey: ['admin-overview', month ?? 'latest'],
     queryFn: () => api<AdminOverviewView>(`/admin/overview${month ? `?month=${month}` : ''}`),
     placeholderData: keepPreviousData,
   });
+  const v = overview.data;
+  const months = v ? [...new Set([v.month, ...recentMonths(12)])].sort().reverse() : [];
 
-  if (view.isLoading) return <div className="text-muted-foreground">Loading…</div>;
-  if (view.error) return <Alert>{view.error.message}</Alert>;
-  const v = view.data;
-  if (!v) return null;
+  return (
+    <div className="mx-auto flex max-w-[1400px] flex-col gap-6">
+      <Welcome onCreateUser={() => setCreating(true)} onChangePassword={() => setChangingPassword(true)} />
+
+      <section>
+        <SectionTitle title="At a glance" text="Commission is for the month you pick; the other numbers are as of now. Click a number to open its page.">
+          {v && (
+            <div className="flex items-center gap-2">
+              <label htmlFor="admin-month" className="text-xs text-muted-foreground">
+                Month
+              </label>
+              <Select id="admin-month" value={v.month} onChange={(e) => setMonth(e.target.value)} className="w-40 bg-card">
+                {months.map((m) => (
+                  <option key={m} value={m}>
+                    {monthLabel(m)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+        </SectionTitle>
+        {overview.error ? <Alert>{overview.error.message}</Alert> : <AtAGlance view={v} />}
+      </section>
+
+      <div className="grid gap-6 xl:grid-cols-[3fr_2fr]">
+        <section>
+          <SectionTitle title="Edit features" text="Change the data and rules the system uses. Each one opens its own page." />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-2">
+            {FEATURES.map((f) => (
+              <Link key={f.to} to={f.to} className="group flex items-start gap-3 rounded-lg border border-border bg-card p-3.5 shadow-[0_1px_2px_rgba(16,24,40,0.04)] transition hover:border-brand/30 hover:shadow-md">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-brand/8 text-brand">
+                  <f.icon className="size-[18px]" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="text-[13.5px] font-semibold">{f.label}</span>
+                    <ChevronRight className="size-4 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-brand" />
+                  </span>
+                  <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{f.text}</span>
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+
+        <section>
+          <SectionTitle title="Recent activity" text="The latest changes people made, newest first." />
+          <Card className="px-4 py-1 shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
+            {!v && <p className="py-3 text-[13px] text-muted-foreground">Loading…</p>}
+            {v && v.activity.length === 0 && <p className="py-3 text-[13px] text-muted-foreground">No activity yet.</p>}
+            <ul className="divide-y divide-border">
+              {v?.activity.slice(0, 5).map((a, i) => {
+                const Icon = ACTIVITY_ICONS[a.action.split('.')[0] ?? ''] ?? History;
+                return (
+                  <li key={`${a.at}-${i}`} className="flex items-center gap-3 py-2.5">
+                    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">
+                      <Icon className="size-3.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium">{activityLabel(a)}</div>
+                      <div className="truncate text-xs text-muted-foreground">by {a.userEmail ?? 'the system'}</div>
+                    </div>
+                    <time dateTime={a.at} title={fmtDateTime(a.at)} className="shrink-0 text-xs text-muted-foreground">
+                      {timeAgo(a.at)}
+                    </time>
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+        </section>
+      </div>
+
+      <UserDialog user={creating ? null : undefined} onClose={() => setCreating(false)} />
+      <PasswordDialog userId={changingPassword ? null : undefined} onClose={() => setChangingPassword(false)} />
+    </div>
+  );
+}
+
+function greeting(hour = new Date().getHours()) {
+  return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+/** The brand banner: who's signed in, today's date, what Admin does here, and the two everyday actions. */
+function Welcome({ onCreateUser, onChangePassword }: { onCreateUser: () => void; onChangePassword: () => void }) {
+  const display = getSession()?.user.displayName ?? '';
+  // Staff accounts are often named by their email: 'admin@ocs.local' greets as 'Admin'.
+  const first = display.includes('@') ? display.split('@')[0]! : (display.split(' ')[0] ?? '');
+  const name = first.charAt(0).toUpperCase() + first.slice(1);
+  const today = new Date().toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+
+  return (
+    <section className="relative overflow-hidden rounded-xl bg-linear-to-br from-brand to-brand-deep px-6 py-6 text-white sm:px-8">
+      {/* The droplet from the app icon, as a faint watermark. */}
+      <svg aria-hidden viewBox="0 0 200 260" className="pointer-events-none absolute -right-6 -top-20 hidden h-[300px] opacity-[0.08] sm:block">
+        <path d="M100 4C70 50 10 110 10 165a90 90 0 0 0 180 0C190 110 130 50 100 4Z" fill="none" stroke="white" strokeWidth="2" />
+        <path d="M100 40C76 78 34 124 34 168a66 66 0 0 0 132 0c0-44-42-90-66-128Z" fill="none" stroke="white" strokeWidth="1" />
+      </svg>
+      <div className="relative flex flex-wrap items-center justify-between gap-5">
+        <div className="max-w-2xl">
+          <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-white/60">
+            <Sparkle className="size-3.5 fill-gold text-gold" /> Admin dashboard
+          </div>
+          <h1 className="text-[24px] font-semibold tracking-tight">
+            {greeting()}
+            {name && `, ${name}`}
+          </h1>
+          <p className="mt-1 text-[13.5px] leading-relaxed text-white/70">{today}. Create sign-in accounts, change passwords, and keep the data and rules the system uses up to date.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={onCreateUser} className="h-9 bg-gold px-4 text-foreground hover:bg-gold/90">
+            <UserPlus /> Create a user
+          </Button>
+          <Button onClick={onChangePassword} className="h-9 bg-white/10 px-4 text-white ring-1 ring-white/25 hover:bg-white/20">
+            <KeyRound /> Change a password
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function SectionTitle({ title, text, children }: { title: string; text: string; children?: React.ReactNode }) {
+  return (
+    <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+      <div>
+        <h2 className="text-[15px] font-semibold tracking-tight">{title}</h2>
+        <p className="text-[13px] text-muted-foreground">{text}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** Four numbers, each opening its page. Runs and exceptions carry a status (icon and word) when they need someone. */
+function AtAGlance({ view: v }: { view: AdminOverviewView | undefined }) {
+  const users = useUsers();
+  const tile = 'block rounded-lg transition hover:-translate-y-px hover:shadow-md';
+
+  if (!v) {
+    return (
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {[0, 1, 2, 3].map((i) => (
+          <Card key={i} className="h-[132px] animate-pulse bg-muted/60" />
+        ))}
+      </div>
+    );
+  }
 
   const c = v.commission;
   const n = v.runs.counts;
-  const actionCount = (['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT'] as const).reduce((sum, s) => sum + (n[s] ?? 0), 0);
+  const waiting = (['QUEUED', 'COMPUTING', 'FAILED', 'DRAFT'] as const).reduce((sum, s) => sum + (n[s] ?? 0), 0);
   const calculating = (n.QUEUED ?? 0) + (n.COMPUTING ?? 0);
-  const actionSub = [n.DRAFT && `${n.DRAFT} to finalize`, n.FAILED && `${n.FAILED} failed`, calculating && `${calculating} calculating`].filter(Boolean).join(' · ') || 'every run is locked';
-  const active = v.accounts.filter((a) => a.active);
-  const teamLogins = active.filter((a) => commissionTeam(a.roles) !== null && isPayeeScoped(a.roles)).length;
-  const disabled = v.accounts.length - active.length;
-  const months = [...new Set([v.month, ...recentMonths(12)])].sort().reverse();
+  const waitingSub = [n.DRAFT && `${n.DRAFT} to finalize`, n.FAILED && `${n.FAILED} failed`, calculating && `${calculating} calculating`]
+    .filter(Boolean)
+    .join(' · ');
+  const active = (users.data ?? []).filter((u) => u.isActive);
+  const team = active.filter((u) => commissionTeam(u.roles) !== null && isPayeeScoped(u.roles)).length;
+  const disabled = (users.data?.length ?? 0) - active.length;
 
   return (
-    <>
-      <PageHeader
-        title="Admin dashboard"
-        description="Commission, runs, exceptions and accounts across the whole system."
-        actions={
-          <>
-            <label htmlFor="admin-month" className="text-xs text-muted-foreground">
-              Month
-            </label>
-            <Select id="admin-month" value={v.month} onChange={(e) => setMonth(e.target.value)} className="w-40">
-              {months.map((m) => (
-                <option key={m} value={m}>
-                  {monthLabel(m)}
-                </option>
-              ))}
-            </Select>
-          </>
-        }
-      />
-
-      <div className="mb-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <Link to="/runs" className={tile}>
+        <StatTile icon={Banknote} label="Finalized commission" value={formatPHP(c.locked)} sub={`${monthLabel(v.month)} · ${plural(c.lockedRuns, 'run')} locked${c.inProgressRuns > 0 ? ` · ${formatPHP(c.inProgress)} still in draft` : ''}`} />
+      </Link>
+      <Link to="/runs" className={tile}>
         <StatTile
-          label={`Commission finalized · ${monthLabel(v.month, false)}`}
-          value={formatPHP(c.locked)}
-          tone="primary"
-          sub={`${plural(c.lockedRuns, 'run')} locked${c.inProgressRuns > 0 ? ` · ${formatPHP(c.inProgress)} still in draft` : ''}`}
+          icon={ListChecks}
+          label="Runs needing action"
+          value={String(waiting)}
+          status={waiting === 0 ? { tone: 'good', label: 'All locked' } : { tone: 'warning', label: 'Waiting' }}
+          sub={waiting === 0 ? 'Every run is locked' : waitingSub}
         />
-        <StatTile label="Runs needing action" value={String(actionCount)} sub={actionSub} />
-        <StatTile label="Open exceptions" value={String(v.exceptions.open)} tone={v.exceptions.open > 0 ? 'danger' : undefined} sub={v.exceptions.open > 0 ? 'lines held at ₱0 until fixed' : 'nothing is held'} />
-        <StatTile label="Sign-in accounts" value={String(active.length)} sub={`${teamLogins} Sales and RSR team · ${active.length - teamLogins} staff${disabled > 0 ? ` · ${disabled} disabled` : ''}`} />
-      </div>
-
-      <div className="grid gap-3 lg:grid-cols-[3fr_2fr]">
-        <Card>
-          <CardHeader>
-            <CardTitle>Runs that need action</CardTitle>
-            <Link to="/runs" className="text-xs text-primary hover:underline">
-              All runs
-            </Link>
-          </CardHeader>
-          <table className="w-full text-[12.5px]">
-            <thead className="bg-muted text-[11px] text-muted-foreground">
-              <tr>
-                <th className="px-3 py-1.5 text-left font-medium">Run</th>
-                <th className="px-3 py-1.5 text-left font-medium">Status</th>
-                <th className="px-3 py-1.5 text-left font-medium">Next step</th>
-                <th className="px-3 py-1.5 text-right font-medium">Total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {v.runs.needingAction.map((r) => (
-                <tr key={r.id} className="border-t border-border">
-                  <td className="px-3 py-1.5">
-                    <Link to="/runs/$runId" params={{ runId: r.id }} className="text-primary hover:underline">
-                      {runTypeLabel(r.runType)} · {fmtRange(r.periodStart, r.periodEnd, true)}
-                    </Link>
-                  </td>
-                  <td className="px-3 py-1.5">
-                    <StatusBadge status={r.status} />
-                  </td>
-                  <td className="px-3 py-1.5 text-muted-foreground">{NEXT_STEP[r.status] ?? ''}</td>
-                  <td className="px-3 py-1.5 text-right">
-                    <Peso value={r.grandTotal} />
-                  </td>
-                </tr>
-              ))}
-              {v.runs.needingAction.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="px-3 py-4 text-center text-muted-foreground">
-                    Every run is locked. Nothing to do.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Open exceptions</CardTitle>
-            <Link to="/exceptions" className="text-xs text-primary hover:underline">
-              Exceptions
-            </Link>
-          </CardHeader>
-          {v.exceptions.byCode.length === 0 && <p className="px-3 py-4 text-center text-[13px] text-muted-foreground">No open exceptions.</p>}
-          {v.exceptions.byCode.map((e) => (
-            <div key={e.code} className="flex items-start justify-between gap-3 border-b border-border px-3 py-2 last:border-0">
-              <div className="min-w-0">
-                <div className="font-mono text-[12px] text-destructive">{e.code}</div>
-                <div className="text-xs text-muted-foreground">{EXCEPTION_LABELS[e.code] ?? ''}</div>
-              </div>
-              <span className="font-mono text-[13px] font-medium tabular-nums">{e.count}</span>
-            </div>
-          ))}
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Sign-in accounts</CardTitle>
-            <span className="text-xs text-muted-foreground">{plural(v.accounts.length, 'account')}</span>
-          </CardHeader>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[560px] text-[12.5px]">
-              <thead className="bg-muted text-[11px] text-muted-foreground">
-                <tr>
-                  <th className="px-3 py-1.5 text-left font-medium">Email</th>
-                  <th className="px-3 py-1.5 text-left font-medium">Role</th>
-                  <th className="px-3 py-1.5 text-left font-medium">Person</th>
-                  <th className="px-3 py-1.5 text-left font-medium">Last sign-in</th>
-                </tr>
-              </thead>
-              <tbody>
-                {v.accounts.map((a) => {
-                  const team = commissionTeam(a.roles);
-                  return (
-                    <tr key={a.id} className="border-t border-border">
-                      <td className="px-3 py-1.5">
-                        {a.email}
-                        {!a.active && (
-                          <Badge tone="outline" className="ml-2">
-                            disabled
-                          </Badge>
-                        )}
-                      </td>
-                      <td className="px-3 py-1.5">
-                        {a.roles.join(', ')}
-                        {team && isPayeeScoped(a.roles) && <span className="text-muted-foreground"> · {team}</span>}
-                      </td>
-                      <td className="px-3 py-1.5 text-muted-foreground">{a.personCode ? `${a.personCode} · ${a.personName}` : '—'}</td>
-                      <td className="px-3 py-1.5 text-muted-foreground">{a.lastLoginAt ? fmtDateTime(a.lastLoginAt) : 'never'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent activity</CardTitle>
-          </CardHeader>
-          {v.activity.length === 0 && <p className="px-3 py-4 text-center text-[13px] text-muted-foreground">No activity yet.</p>}
-          {v.activity.map((a, i) => (
-            <div key={`${a.at}-${i}`} className="flex items-start justify-between gap-3 border-b border-border px-3 py-2 last:border-0">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium">
-                  {a.entity === 'ComputeRun' && a.entityId ? (
-                    <Link to="/runs/$runId" params={{ runId: a.entityId }} className="text-primary hover:underline">
-                      {activityLabel(a)}
-                    </Link>
-                  ) : (
-                    activityLabel(a)
-                  )}
-                </div>
-                <div className="text-xs text-muted-foreground">by {a.userEmail ?? 'the system'}</div>
-              </div>
-              <span className="shrink-0 text-xs text-muted-foreground">{fmtDateTime(a.at)}</span>
-            </div>
-          ))}
-        </Card>
-      </div>
-    </>
+      </Link>
+      <Link to="/exceptions" className={tile}>
+        <StatTile
+          icon={TriangleAlert}
+          label="Open exceptions"
+          value={String(v.exceptions.open)}
+          status={v.exceptions.open === 0 ? { tone: 'good', label: 'All clear' } : { tone: 'critical', label: 'Needs fixing' }}
+          sub={v.exceptions.open === 0 ? 'No lines are held' : 'Those lines are held at ₱0 until fixed'}
+        />
+      </Link>
+      <Link to="/users" className={tile}>
+        <StatTile
+          icon={UserCog}
+          label="Active accounts"
+          value={users.isLoading ? '…' : String(active.length)}
+          sub={`${team} Sales and RSR team · ${active.length - team} staff${disabled > 0 ? ` · ${disabled} disabled` : ''}`}
+        />
+      </Link>
+    </div>
   );
 }

@@ -1,4 +1,4 @@
-import { formatDecimal, formatPHP, formatRate, TERM_BUCKET_LABELS, type TermBucket } from '@ocs/shared';
+import { formatDecimal, formatPHP, formatRate, priceDecimals, TERM_BUCKET_LABELS, type TermBucket } from '@ocs/shared';
 import { Badge } from '@/components/ui/primitives';
 import { cn } from '@/lib/utils';
 
@@ -7,6 +7,11 @@ export function Peso({ value, className, dp = 2 }: { value: string | null | unde
   if (value === null || value === undefined || value === '') return <span className="text-muted-foreground">—</span>;
   const neg = value.trim().startsWith('-');
   return <span className={cn('num', neg && 'text-destructive', className)}>{formatPHP(value, dp)}</span>;
+}
+
+/** ERIC6 price list prices: up to 5 decimals as in ERIC6 (₱12.34567), at least 2 (₱1,800.00). */
+export function ListPrice({ value }: { value: string | null | undefined }) {
+  return <Peso value={value} dp={value ? priceDecimals(value) : 2} />;
 }
 
 export function Qty({ value, dp = 2, suffix }: { value: string | null | undefined; dp?: number; suffix?: string }) {

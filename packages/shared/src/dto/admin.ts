@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { RoleCode, RunStatus, RunType } from '../enums';
+import type { RunStatus, RunType } from '../enums';
 import { zYearMonth } from '../zod';
 
 /** GET /admin/overview?month=YYYY-MM. Without a month the API picks the latest month with a locked run. */
@@ -24,7 +24,6 @@ export interface AdminOverviewView {
     counts: Partial<Record<RunStatus, number>>;
   };
   exceptions: { open: number; byCode: { code: string; count: number }[] };
-  accounts: AdminAccountView[];
   /** Latest domain events from the audit log, newest first. */
   activity: AdminActivityView[];
 }
@@ -37,16 +36,6 @@ export interface AdminRunView {
   status: RunStatus;
   /** null while the run is still calculating or failed. */
   grandTotal: string | null;
-}
-
-export interface AdminAccountView {
-  id: string;
-  email: string;
-  roles: RoleCode[];
-  personCode: string | null;
-  personName: string | null;
-  active: boolean;
-  lastLoginAt: string | null;
 }
 
 export interface AdminActivityView {

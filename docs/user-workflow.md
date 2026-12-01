@@ -8,6 +8,12 @@ Step-by-step guide for the AS_WEEKLY flow, using the sample files in `samples/`.
 2. Wait until the status says **VALIDATED**.
 3. Click **Commit**. The data isn't used until you commit it.
 4. Do the same with the **collections** file (`samples/collections-template.xlsx`).
+5. Optional: to load ERIC6 prices, go to **Price List Items** (Data menu) and import the ERIC6 Price List Item
+   export (`samples/pricelist-template.xlsx` for a small sample), then **Commit**. The preview marks each row
+   **New** (item not saved yet), **Updated** (an item already saved whose price or details changed; "What changes"
+   shows old → new) or **Already imported** (no change, skipped). A new price is added from its effective date and
+   the earlier price is kept. You can see them in its **Saved prices** tab.
+   They are reference data: commissions don't use them yet (open question #24).
 
 ## Step 2: Create a compute run
 
@@ -41,7 +47,7 @@ Step-by-step guide for the AS_WEEKLY flow, using the sample files in `samples/`.
 
 1. Log in as Finance again and click **Lock**.
 2. A locked run is final and can't be changed.
-3. After approval, the agent (`as1@ocs.local`) can see their own commission. Their **My commission** dashboard shows the month's
-   approved and locked totals, each week, their invoices still waiting for full payment, and every paid line with how it was worked out.
+3. Sales and RSR team members (for example `as1@ocs.local`) don't have a commission dashboard yet; theirs is empty when they
+   sign in. **My weeks** in their menu lists the approved and locked weeks.
 
 Statements and the payout register aren't built yet, so for now the process ends at Lock.

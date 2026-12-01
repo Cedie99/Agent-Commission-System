@@ -1,5 +1,5 @@
 import { Controller, Get, Injectable, Module, Query } from '@nestjs/common';
-import { AdminOverviewQuery, type AdminOverviewView, type RoleCode, type RunStatus } from '@ocs/shared';
+import { AdminOverviewQuery, type AdminOverviewView, type RunStatus } from '@ocs/shared';
 import { RequirePermission } from '../common/auth';
 import { isoDate } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
@@ -21,7 +21,8 @@ export class AdminService {
         select: { id: true, runType: true, periodStart: true, periodEnd: true, status: true, totals: true },
       }),
       this.prisma.exceptionItem.groupBy({ by: ['code'], where: { status: 'OPEN' }, _count: { _all: true } }),
-      this.prisma.user.findMany({ include: { roles: true, person: true }, orderBy: { email: 'asc' } }),
+      // Only to name who did what in the activity feed; the dashboard lists accounts from GET /users.
+      this.prisma.user.findMany({ select: { id: true, email: true } }),
       this.prisma.auditLog.findMany({
         where: { NOT: ROUTE_ACTIONS },
         orderBy: { at: 'desc' },
@@ -47,15 +48,6 @@ export class AdminService {
       commission: commissionForMonth(month, runs),
       runs: { needingAction: runsNeedingAction(runs), counts: statusCounts(runs) },
       exceptions: { open: byCode.reduce((n, c) => n + c.count, 0), byCode },
-      accounts: users.map((u) => ({
-        id: u.id,
-        email: u.email,
-        roles: u.roles.map((r) => r.roleCode as RoleCode),
-        personCode: u.person?.code ?? null,
-        personName: u.person?.fullName ?? null,
-        active: u.isActive,
-        lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
-      })),
       // Only who, what and when: never the before/after payloads.
       activity: events.map((e) => {
         const to = (e.after as { status?: unknown } | null)?.status;

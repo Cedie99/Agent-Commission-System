@@ -40,7 +40,7 @@ pnpm dev
 
 Sign in at http://localhost:5173 as `finance@ocs.local` with password `ChangeMe123!` (from `SEED_DEFAULT_PASSWORD`).
 The other dev users are `admin@`, `ssd@`, `vp@`, `as1@`, `ss1@` and `rsr1@ocs.local`.
-`as1` (Account Specialist), `ss1` (Sales Specialist) and `rsr1` (RSR) only ever see their own commission.
+`as1` (Account Specialist), `ss1` (Sales Specialist) and `rsr1` (RSR) have an empty dashboard for now; their menu has Dashboard, My weeks and Statements.
 
 ## Try it
 
@@ -49,10 +49,12 @@ The other dev users are `admin@`, `ssd@`, `vp@`, `as1@`, `ss1@` and `rsr1@ocs.lo
 3. The results grid shows Volume and Price commission per line. Click a line to see each component's explanation.
    Expected: ₱14,600.00 total (see [samples/README.md](samples/README.md)).
 4. **Submit** (finance) → **Approve** (sign in as vp) → **Lock** (finance). A locked run can't be changed.
-5. Sign in as `as1@ocs.local`: the **My commission** dashboard shows only your own lines (₱11,400.00 for October 2026), and no confidential details.
-6. Sign in as `admin@ocs.local`: the **Admin dashboard** shows the month's approved commission, runs that need action,
-   open exceptions, sign-in accounts and recent activity. Admin creates sign-in accounts and resets passwords on **Users**,
-   and edits People, Products and Settings from their pages.
+5. Sign in as `as1@ocs.local`: the dashboard is empty for now, and **My weeks** lists the approved and locked AS weekly runs.
+   `GET /my-commission` still returns only your own commission (₱11,400.00 for October 2026), with no confidential details.
+6. Sign in as `admin@ocs.local`: the **Admin dashboard** opens with a welcome banner holding **Create a user** and
+   **Change a password**, then **At a glance** (the month's approved commission, runs needing action, open exceptions, active
+   accounts), **Edit features** (Users, People, Customers, Products, Rates & Pricelists, Settings) and **Recent activity**.
+   The **Users** page has Edit and Change password on every account.
 
 ## Commands
 

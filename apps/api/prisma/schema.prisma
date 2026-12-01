@@ -80,6 +80,7 @@ enum RateKind {
 enum ImportType {
   SALES
   COLLECTIONS
+  PRICELIST
 }
 
 enum ImportStatus {
@@ -256,6 +257,33 @@ model PricelistItem {
   @@unique([pricelistId, productId])
 }
 
+/// One row of the ERIC6 "Price List Item" export, stored as exported (Price List Items page).
+/// A price is for one price list + item + unit of measure from its effective date.
+/// Prices keep ERIC6's 5 decimal places (e.g. 12.34567), so these columns are Decimal(18,5).
+/// Reference data only: the commission engine still takes the SRP from Pricelist above
+/// (see docs/open-questions.md #24, #25).
+model ErpPriceListItem {
+  id              String      @id @default(uuid()) @db.Uuid
+  priceList       String /// ERIC6 "Price List Description", e.g. SAMPLE SRP
+  itemCode        String /// ERIC6 "Item Number"
+  itemDescription String?
+  unit            String /// ERIC6 "U/M": BOX, PAIL, DRUM…
+  effectiveFrom   DateTime    @db.Date
+  unitPrice       Decimal     @db.Decimal(18, 5)
+  discount1       Decimal     @default(0) @db.Decimal(18, 5)
+  discount2       Decimal     @default(0) @db.Decimal(18, 5)
+  discount3       Decimal     @default(0) @db.Decimal(18, 5)
+  priceBreak      Boolean     @default(false)
+  remarks         String?
+  batchId         String      @db.Uuid /// the import that last wrote this row
+  batch           ImportBatch @relation(fields: [batchId], references: [id])
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@unique([priceList, itemCode, unit, effectiveFrom])
+  @@index([itemCode])
+}
+
 // ───────────────────────────── rules ─────────────────────────────
 
 /// A versioned rate table. Never edit a table used by a LOCKED run — add a new version
@@ -335,10 +363,11 @@ model ImportBatch {
   createdAt      DateTime       @default(now())
   committedAt    DateTime?
 
-  rows         ImportRow[]
-  invoiceLines SalesInvoiceLine[]
-  collections  Collection[]
-  exceptions   ExceptionItem[]
+  rows           ImportRow[]
+  invoiceLines   SalesInvoiceLine[]
+  collections    Collection[]
+  exceptions     ExceptionItem[]
+  priceListItems ErpPriceListItem[]
 
   @@index([type, createdAt])
   @@index([fileHash])
