@@ -13,6 +13,8 @@ import { ExceptionsModule } from './exceptions/exceptions.module';
 import { ImportsModule } from './imports/imports.module';
 import { JobsModule } from './jobs/jobs.service';
 import { LedgersModule } from './ledgers/ledgers.module';
+import { MasterDataModule } from './master-data/master-data.module';
+import { WorksheetModule } from './worksheet/worksheet.module';
 import { MyCommissionModule } from './my-commission/my-commission.module';
 import { PeopleModule } from './people/people.module';
 import { RatesModule } from './rates/rates.module';
@@ -49,6 +51,8 @@ class HealthController {
     UsersModule,
     ExceptionsModule,
     LedgersModule,
+    MasterDataModule,
+    WorksheetModule,
   ],
   controllers: [HealthController],
   providers: [

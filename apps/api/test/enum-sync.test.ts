@@ -33,6 +33,9 @@ describe('shared enums match the Prisma schema', () => {
     ['PersonStatus', E.PERSON_STATUSES],
     ['ProductCategory', E.PRODUCT_CATEGORIES],
     ['RateTableType', E.RATE_TABLE_TYPES],
+    ['SalesStructure', E.SALES_STRUCTURES],
+    ['CommissionType', E.COMMISSION_TYPES],
+    ['TpType', E.TP_TYPES],
   ] as const)('%s', (name, values) => {
     expect(prismaEnum(name)).toEqual([...values]);
   });

@@ -40,7 +40,7 @@ const PRICELIST_FILTERS: [Filter, string][] = [
   ['duplicates', 'Already imported'],
   ['errors', 'Errors'],
 ];
-const TYPE_LABELS: Record<ImportType, string> = { SALES: 'Sales', COLLECTIONS: 'Collections', PRICELIST: 'Price list' };
+const TYPE_LABELS: Record<ImportType, string> = { SALES: 'Sales', COLLECTIONS: 'Collections', PRICELIST: 'Price list', MASTER_DATA: 'Master data' };
 
 export const fileInputClass = 'text-xs file:mr-2 file:rounded file:border file:border-input file:bg-card file:px-2 file:py-1';
 

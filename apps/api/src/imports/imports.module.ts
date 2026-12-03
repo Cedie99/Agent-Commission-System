@@ -28,15 +28,19 @@ import {
   D,
   ImportMappingConfig,
   mapRawReportHeaders,
+  packagingOf,
   parseRawReportRow,
   RAW_REPORT_HEADERS,
   reportCells,
+  reportItemNumber,
   reportMonthFromFileName,
   ReportQuery,
   reportSheetName,
   selectReportLines,
+  splitReportSalesman,
   sum,
-  type CreditMemoRef,
+  volumeOf,
+  type CreditMemoView,
   type ImportBatchView,
   type ImportRowError,
   type RawReportHeader,
@@ -163,12 +167,13 @@ export class ImportsService implements OnModuleInit {
         return { rowNo, raw, line: res.line, errors: res.errors.map((message) => ({ rowNo, message })) };
       });
       const valid = staged.map((s) => s.line).filter((l): l is RawReportLine => l !== null);
-      const { lines, stats } = selectReportLines(valid);
+      const { lines, creditMemos, stats } = selectReportLines(valid);
 
       await this.prisma.$transaction(
         async (tx) => {
           await tx.importRow.deleteMany({ where: { batchId } });
           await tx.collectionReportLine.deleteMany({ where: { batchId } });
+          await tx.collectionCreditMemo.deleteMany({ where: { batchId } });
           for (let i = 0; i < staged.length; i += 2000) {
             await tx.importRow.createMany({
               data: staged.slice(i, i + 2000).map((r) => ({
@@ -196,7 +201,26 @@ export class ImportsService implements OnModuleInit {
                 orNo: l.orNo,
                 salesman: l.salesman,
                 priceList: l.priceList,
-                creditMemos: l.creditMemos as unknown as Prisma.InputJsonValue,
+              })),
+            });
+          }
+          for (let i = 0; i < creditMemos.length; i += 2000) {
+            await tx.collectionCreditMemo.createMany({
+              data: creditMemos.slice(i, i + 2000).map((c) => ({
+                batchId,
+                sourceRowNo: c.rowNo,
+                month: c.month,
+                invoiceDate: dateFromIso(c.invoiceDate),
+                invoiceNo: c.invoiceNo,
+                customerName: c.customerName,
+                itemNumber: c.itemNumber,
+                itemDescription: c.itemDescription,
+                quantity: new Prisma.Decimal(c.quantity),
+                amount: new Prisma.Decimal(c.amount),
+                cmDate: dateFromIso(c.orDate),
+                cmNo: c.orNo,
+                salesman: c.salesman,
+                priceList: c.priceList,
               })),
             });
           }
@@ -416,8 +440,9 @@ export class ImportsService implements OnModuleInit {
     if (await this.prisma.erpPriceListItem.count({ where: { batchId } })) {
       throw new ConflictException('This price list import saved prices that are still in use (Price List Items → Saved prices), so it cannot be deleted');
     }
-    const [reportLines, adjustedLines, invoiceLines, collections] = await Promise.all([
+    const [reportLines, creditMemos, adjustedLines, invoiceLines, collections] = await Promise.all([
       this.prisma.collectionReportLine.count({ where: { batchId } }),
+      this.prisma.collectionCreditMemo.count({ where: { batchId } }),
       this.prisma.collectionReportLine.count({ where: { batchId, adjustedAt: { not: null } } }),
       this.prisma.salesInvoiceLine.count({ where: { batchId } }),
       this.prisma.collection.count({ where: { batchId } }),
@@ -429,7 +454,7 @@ export class ImportsService implements OnModuleInit {
       action: 'import.delete',
       entity: 'ImportBatch',
       entityId: batchId,
-      before: { type: batch.type, fileName: batch.fileName, status: batch.status, reportLines, adjustedLines, invoiceLines, collections },
+      before: { type: batch.type, fileName: batch.fileName, status: batch.status, reportLines, creditMemos, adjustedLines, invoiceLines, collections },
     });
   }
 
@@ -478,13 +503,46 @@ export class ImportsService implements OnModuleInit {
     return rows.map((a) => ({ name: a.name, type: a.type }));
   }
 
-  /** Months in the batch, and which one to show: the one asked for, else the one named in the file name ("… FOR JUNE 2026"), else the latest. */
+  /**
+   * Months in the batch (with sheet rows or credit memos), and which one to show: the one asked for, else the
+   * one named in the file name ("… FOR JUNE 2026"), else the latest month with sheet rows.
+   */
   private async months(batchId: string, fileName: string, asked?: string) {
-    const groups = await this.prisma.collectionReportLine.groupBy({ by: ['month'], where: { batchId }, _count: { _all: true }, orderBy: { month: 'desc' } });
-    const months = groups.map((g) => ({ month: g.month, rows: g._count._all }));
+    const [lineGroups, cmGroups] = await Promise.all([
+      this.prisma.collectionReportLine.groupBy({ by: ['month'], where: { batchId }, _count: { _all: true } }),
+      this.prisma.collectionCreditMemo.groupBy({ by: ['month'], where: { batchId }, _count: { _all: true } }),
+    ]);
+    const byMonth = new Map<string, { month: string; rows: number; creditMemos: number }>();
+    const at = (month: string) => byMonth.get(month) ?? byMonth.set(month, { month, rows: 0, creditMemos: 0 }).get(month)!;
+    for (const g of lineGroups) at(g.month).rows = g._count._all;
+    for (const g of cmGroups) at(g.month).creditMemos = g._count._all;
+    const months = [...byMonth.values()].sort((a, b) => (a.month < b.month ? 1 : -1));
     const fromName = reportMonthFromFileName(fileName);
-    const month = asked ?? (fromName && months.some((m) => m.month === fromName) ? fromName : (months[0]?.month ?? null));
+    const month = asked ?? (fromName && byMonth.has(fromName) ? fromName : (months.find((m) => m.rows > 0) ?? months[0])?.month ?? null);
     return { months, month };
+  }
+
+  private creditMemoView(c: Prisma.CollectionCreditMemoGetPayload<object>): CreditMemoView {
+    const quantity = c.quantity.toFixed(4);
+    const packaging = packagingOf(c.itemDescription);
+    const item = reportItemNumber(c.itemNumber);
+    return {
+      id: c.id,
+      sourceRowNo: c.sourceRowNo,
+      invoiceDate: isoDate(c.invoiceDate),
+      invoiceNo: c.invoiceNo,
+      customerName: c.customerName,
+      itemNumber: item.value,
+      itemDescription: c.itemDescription,
+      quantity,
+      packaging,
+      volume: volumeOf(packaging, D(quantity)).toFixed(4),
+      amount: c.amount.toFixed(4),
+      cmDate: isoDate(c.cmDate),
+      cmNo: c.cmNo,
+      ...splitReportSalesman(c.salesman),
+      priceList: c.priceList,
+    };
   }
 
   private rowView(l: ReportLineRecord, agents: ReportAgent[]): ReportRowView {
@@ -511,7 +569,6 @@ export class ImportsService implements OnModuleInit {
       ),
       id: l.id,
       sourceRowNo: l.sourceRowNo,
-      creditMemos: (l.creditMemos as unknown as CreditMemoRef[]) ?? [],
       excluded: l.excluded,
       note: l.note,
       originalQuantity: quantity,
@@ -525,12 +582,14 @@ export class ImportsService implements OnModuleInit {
     const b = await this.prisma.importBatch.findUnique({ where: { id } });
     if (!b) throw new NotFoundException();
     const { months, month } = await this.months(id, b.fileName, asked);
-    const [lines, agents] = await Promise.all([
+    const [lines, cms, agents] = await Promise.all([
       month ? this.prisma.collectionReportLine.findMany({ where: { batchId: id, month }, orderBy: [{ orDate: 'desc' }, { sourceRowNo: 'asc' }] }) : Promise.resolve([]),
+      month ? this.prisma.collectionCreditMemo.findMany({ where: { batchId: id, month }, orderBy: [{ cmDate: 'desc' }, { sourceRowNo: 'asc' }] }) : Promise.resolve([]),
       this.agents(),
     ]);
     const rows = lines.map((l) => this.rowView(l, agents));
     const kept = rows.filter((r) => !r.excluded);
+    const creditMemos = cms.map((c) => this.creditMemoView(c));
     return {
       batchId: id,
       fileName: b.fileName,
@@ -545,9 +604,15 @@ export class ImportsService implements OnModuleInit {
         volume: sum(kept.map((r) => D(r.volume))).toFixed(4),
         amount: sum(kept.map((r) => D(r.amount))).toFixed(4),
         official: sum(kept.flatMap((r) => (r.official === null ? [] : [D(r.official)]))).toFixed(4),
-        creditMemoRows: rows.filter((r) => r.creditMemos.length > 0).length,
         adjustedRows: rows.filter((r) => r.adjusted && !r.excluded).length,
         excludedRows: rows.filter((r) => r.excluded).length,
+      },
+      creditMemos,
+      creditMemoTotals: {
+        rows: creditMemos.length,
+        quantity: sum(creditMemos.map((c) => D(c.quantity))).toFixed(4),
+        volume: sum(creditMemos.map((c) => D(c.volume))).toFixed(4),
+        amount: sum(creditMemos.map((c) => D(c.amount))).toFixed(4),
       },
     };
   }
@@ -564,7 +629,7 @@ export class ImportsService implements OnModuleInit {
     return { fileName: `DEPOSIT COLLECTION ${r.sheetName}.xlsx`, buffer };
   }
 
-  /** Finance's manual adjustment of one line (credit memos): replacement Quantity / Amount, exclusion, note. */
+  /** Finance's manual adjustment of one line: replacement Quantity / Amount, exclusion, note. */
   async adjust(batchId: string, lineId: string, dto: AdjustReportLineDto, user: RequestUser): Promise<ReportRowView> {
     const before = await this.prisma.collectionReportLine.findFirst({ where: { id: lineId, batchId } });
     if (!before) throw new NotFoundException();

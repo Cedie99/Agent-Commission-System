@@ -17,7 +17,13 @@ export const PERMISSIONS = {
   'customers:read': ['ADMIN', 'FINANCE', 'SSD', 'SUPPORT', 'VP', 'NSM', 'SM'],
   'customers:write': ['ADMIN', 'FINANCE', 'SUPPORT'],
   'people:read': ['ADMIN', 'FINANCE', 'SSD', 'SUPPORT', 'VP', 'NSM', 'SM'],
-  'people:write': ['ADMIN', 'SUPPORT'],
+  'people:write': ['ADMIN', 'FINANCE', 'SUPPORT'],
+  /** Commission master data: customers, pricelists, commission rules, TP agreements, special commissions. */
+  'masterdata:read': ['ADMIN', 'FINANCE', 'SSD'],
+  'masterdata:write': ['ADMIN', 'FINANCE'],
+  /** The commission worksheet. Finance and Admin only: it shows actual days, which reveal the grace period. */
+  'commission:read': ['ADMIN', 'FINANCE'],
+  'commission:write': ['ADMIN', 'FINANCE'],
   'rates:read': ['ADMIN', 'FINANCE', 'SSD'],
   'rates:write': ['ADMIN', 'FINANCE'],
   'runs:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],

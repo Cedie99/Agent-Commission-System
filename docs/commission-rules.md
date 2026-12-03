@@ -22,6 +22,18 @@ Anything not settled is listed in [open-questions.md](open-questions.md) and kep
 | Price Commission | Account Specialist (AS) assigned to the line | AS weekly |
 | SASI, AMSI, NOVI, Chemical, RSR incentives | Sales Personnel (SS, RSR, SM, RSRM, NSM, VP-S&M) | SP monthly. **Not built yet** |
 
+**Payout schedule (stated by Finance, 2026-12-02):**
+
+| Who | Paid |
+|---|---|
+| AS (Account Specialist) | Weekly, Monday to Sunday |
+| TP (Third Party) | Every 15th of the month (Dec 15, Jan 15, Feb 15…) |
+| SS (Sales Specialist) and RSR | Monthly |
+| SM (Sales Manager) | Every end of the month |
+
+The pay-out part (batches, statements, payments) isn't built yet; it will follow this schedule. Still open: which collections
+the TP's 15th payout covers (open question #42).
+
 **[CONFIRMED]** A person's role (AS/SS/SM/...) is **nominal, not a restriction on who they can be
 assigned as.** Finance's `JUNE 2026` sheet shows the same real person acting as AS on one customer,
 SS on another, and SM on a third — e.g. "Joyce Mejarito" and "Mdos" each appear in all three
@@ -31,24 +43,77 @@ slot, independently per customer — there's no code-level constraint tying a pe
 in (not just the run type implied by their nominal `Person.role`), so someone who's AS on some
 accounts and SS on others sees both.
 
-**[CONFIRMED, not yet implemented]** Finance's workbook gives concrete SASI/AMSI percentages, read off the
-`Commission Reference` sheet (same rows as the Volume Commission table above — these don't vary by term):
+**[TRACED, not yet implemented]** SASI and AMSI, from the formulas of Finance's `Commission Computation` sheet
+(columns BG–BY, checked against its computed rows; correcting an earlier reading of the column layout):
 
-| | EU | DL | DR | TB | PL | RM |
-|---|---|---|---|---|---|---|
-| SASI (SS's override on AS's *Volume* Commission) | 50% | 50% | 25% | 25% | 25% | 10% |
+- **SASI is ₱ per liter, not a percentage**: liters × ₱0.50 (EU, DL), ₱0.25 (DR, TB, PL), ₱0.10 (RM). It is paid
+  to the SS when the customer's sales structure is AS-SS-SM or SS-SS-SM.
+- **AMSI** is paid only when the AS is not (structures SS-SS-SM and IH-SS-SM). Its base is what the AS would
+  have netted: the larger of (Volume + Price − TP) and the Non-Standard volume floor. The SS gets 50% of that
+  base and the SM gets 10% of the **same** base (parallel, not 10% of the SS's share).
+- On a line with a special commission (SC) code, the SS and SM get nothing; the SC is paid instead.
 
-| | Flat rate |
-|---|---|
-| AMSI paid to SS (override on AS's *Volume + Price* Commission) | 50% |
-| AMSI paid to SM (override on AS's *Volume + Price* Commission) | 10% |
-
-The SM figure reads, from the column layout, as 10% of the **same base** as SS's 50% (i.e. parallel overrides
-on the AS's total, not 10% of the SS's AMSI) — but that's inferred from the sheet's column grouping, not a
-traced formula. **Still needs Finance confirmation before this goes into the engine** — see open question 4.
+These values are the first version of the commission rules (Commission rules page,
+`packages/shared/src/commission-rules.ts`). The commission worksheet (below) computes them.
 
 The AS is taken from the customer master when the invoice is imported. An `AS Code` column in the export overrides it.
 That value is then **frozen on the invoice line**, so later changes to the customer master don't change past results.
+
+## Master data: what computing commission needs (steps 1–5)
+
+Finance uploads their commission workbook (`…OPC_Commissionv.2.xlsx`, ~46 MB, read in about 20 s) on the
+**Master data import** page. Four sheets are read; every other sheet is skipped. Each row is compared with what is
+saved (new / changed, with the changed fields / same / duplicate) and nothing is saved until Finance commits the
+lists they choose. An import never deletes anything. **Deleting an upload** (Master data import page, Admin/Finance)
+removes what its commit saved: its customer assignments, pricelist, TPF and SC records, the customers left with no
+assignment and the people it added (except those linked to a sign-in or used elsewhere). Records it changed are removed,
+not put back to their earlier values; it is meant for starting over, and the audit log records it. Code: `packages/shared/src/master-data.ts` (parsers),
+`apps/api/src/master-data` (import, pages' APIs).
+
+| List | Sheet | Matched by | Saved as |
+|---|---|---|---|
+| Customers | `Customer List` (header row 4) | Name: trimmed, upper case, single spaces (Excel MATCH ignores case) | `CustomerAccount` + a version per change |
+| People | `AGENTS / NAME / STATUS` beside the Customer List | Code (nickname) or alias | `Person` (code, aliases) |
+| Pricelist | `Pricelist` (headers on rows 8, 10, 11) | Product code | `ChannelPricelist` (one version per import) |
+| TP agreements | `TPF Listing` (header row 6) | TPF no. | `TpfAgreement` |
+| Special commissions | `Special Comm Listing` (header row 6) | SC code | `SpecialCommission` |
+
+Rules, following the workbook's own lookups:
+
+1. **A key listed twice: the first row wins**, as in Excel's VLOOKUP / MATCH. Later rows are shown as duplicates
+   and not imported (Finance's list has 24 duplicate customer names, 44 duplicate product codes, 4 duplicate SC codes).
+2. **Customer assignments are versioned.** The channel, AS / SS / SM, sales structure, comm type and "with TP"
+   are saved from a date Finance chooses at commit (or when changing a customer in the app). An invoice uses the
+   version in force on its invoice date; an invoice older than every version uses the first one. A change can't
+   be dated before a customer's latest version.
+3. **Agent codes are Finance's nicknames**, upper-cased ("IH" = in-house, nobody is paid). They're kept as written,
+   not forced onto a person. A code that matches no person's code or alias is listed on the People page (216 in
+   Finance's current list, e.g. RSR.MLA, JKOS, typos such as EIRC), where Finance adds it as a person or as an
+   alias of an existing one. A code or alias can name only one person.
+4. **People the list gives no role** get the column they appear in most (AS, SS or SM), else AS, and the preview
+   says so. A role is nominal (anyone can be AS on one customer and SS on another).
+5. **Values that aren't valid aren't guessed.** A channel or structure that isn't one of the six is saved blank
+   and flagged ("dl" → DL and "ih-SS-SM" → IH-SS-SM are just case and spacing). Remarks Finance typed in TPF
+   date or amount cells ("HOLD", "NO TP", "TP USED!!!", product names) are kept as notes and flagged. Finance
+   decides whether such an agreement stays active.
+6. **Pricelist**: prices per package per channel (EU, DR, DL, TB, PL, RM); price per liter = price ÷ liters per
+   package from the rules' packaging table (the workbook's PER LITER formula). A packaging not in the table is
+   flagged and has no per-liter price. Where the package price is blank but Finance **typed a price per liter** (8
+   products in the September workbook, e.g. 953 PL ₱139/L), that typed price is used (and flagged in the preview).
+   A blank price is never read as ₱0: the line goes on hold instead.
+   **After the first upload the app is the master** (Finance no longer maintains the workbook's lists): on the
+   Pricelists page Finance adds a **new version from a date** (a copy of an existing version, or empty) and changes
+   the prices that change, or adds, changes and removes a product in a version. A change made in place re-prices every
+   month that version covers, since the worksheet is computed when read; a price change from a date is a new
+   version. Liters per package come from the packaging table of the rules in force on the version's date, as on
+   import. A version created in the app has no upload, so deleting an upload never removes it; items changed in an
+   imported version go when that upload is deleted. Every change is in the audit log.
+7. **Commission rules** (Commission rules page) are one versioned document: volume rates (Standard and
+   Non-Standard), price commission rates, SASI, AMSI, the six sales structures, the five approved discounts and
+   the packaging table. The seed's first version is Finance's `Commission Reference` sheet, value for value
+   (including two packaging rows that look like typos: BOX (30X60ML) = 18 L and CUP (36X50G) = 0.05 L).
+   A change is a new version from a date; a version is never edited. The term limits / grace period are not
+   here: they stay in the confidential engine settings.
 
 ## Import: the deposit collection report
 
@@ -59,11 +124,15 @@ Salesman, Price List). There is no column mapping. From it the system generates 
 `packaging.ts`.
 
 These rules were derived by regenerating Finance's own `JUNE 2026` sheet from its `Page 1` (2026-12-01): 2,428 of its
-2,441 rows come out identical in every column. The other 13 are lines Finance edited by hand for credit memos.
+2,441 rows come out identical in every column. The other 13 are lines Finance edited by hand.
 
-1. **CM rows** (OR No. starting "CM", credit memos) are not payments and are dropped. The line they apply to is
-   **flagged**: ERIC6 doesn't export the credited amount, so Finance reviews it and can override its Quantity / Amount
-   or exclude it (audited; kept with the upload). In June 2026 that's 195 lines, 39 of which Finance changed.
+1. **CM rows** (OR No. starting "CM": credit memos, i.e. deductions, *kaltas*) are not payments. They are kept
+   **separate** from the monthly sheet: they are never in it or its export, and the sheet doesn't mark the lines
+   they apply to. They are listed on their own **Credit memos** tab, by the month of their CM date (the row's OR/CR
+   Date), with Quantity and Amount exactly as ERIC6 exports them. ERIC6 repeats the line's Quantity / Amount on a CM
+   row, not the credited amount. A CM repeated for the same line under another price list is listed once. The June
+   2026 upload has 7,963 CM rows (1,808 CM numbers) across all months; 2,932 of them are for lines with no payment
+   at all. Finance can still adjust or exclude any sheet line by hand (audited; kept with the upload).
 2. **Quantity 0** lines (price-adjustment debit memos) are dropped.
 3. ERIC6 repeats an invoice line once per payment applied to it, and once per price list. Only the line's **latest
    payment** is kept (on a tie, the first in file order); its OR/CR Date decides the report month. A line part-paid in
@@ -75,6 +144,50 @@ are Salesman split on "/" (untrimmed). Packaging/Volume replicate the sheet's `S
 Finance's hand-entered volumes for 24X650ML, 24X250ML and 6X2KG. Official = ROUND(Amount × 1.12, 0) for OPC invoices,
 else " ". TP looks Customer Name up in the AGENT / TYPE list (Settings), else #N/A; that list is also printed down the
 AGENT / TYPE columns.
+
+## The commission worksheet
+
+Menu **Every month → Commission worksheet** (`/commission`; Finance and Admin only, because lines show the days to
+collect, which reveal the grace period). It is Finance's `Commission Computation` sheet, computed when read for one
+month of a deposit collection upload: one line per report line (excluded lines left out). Math:
+`packages/shared/src/commission-worksheet.ts` (each step names the sheet's columns); API: `apps/api/src/worksheet`.
+
+- Each line uses the customer version, channel pricelist and commission rules version in force on its **invoice
+  date**, and the term limits / grace from the confidential engine settings.
+- **Term**: days from the invoice to the line's OR/CR date. Before the invoice date is PREPAID; otherwise the first
+  term whose limit + grace covers it, else beyond 120 days (the workbook's TERMS table).
+- **What Finance picked by hand in the workbook**: credit approval is always YES; DR ONLY (6%) applies unless the
+  invoice number starts with "O"; PREPAID (3%) when the term is PREPAID (Finance, 2026-12-02). MOQ / FCL / REGULAR FCL
+  aren't applied (open question 36). The TPF no. and SC code are picked per line on the worksheet (one or many lines at
+  once); a code must be in its listing.
+- **Manual columns** (any line, or many selected lines at once, audited): credit approval (NO makes the term
+  Non-Standard), any of the 5 discount flags (YES / NO, or back to automatic), an **SRP per liter** typed by Finance
+  (a MEMO deal's price, e.g. ₱110/L; it replaces the pricelist's, so a product missing from the pricelist can still be
+  computed), and **no price commission** (Finance's blanked PRICE EXCESS cell, e.g. "No Overprice" MEMO deals; it also
+  leaves price commission out of the AMSI base). A MEMO deal's flat ₱/L commission is an SC code.
+- **Exceptions** are fixed on the Set up pages (the worksheet recomputes when opened), or **resolved with a
+  reason**: the line still pays nothing, but leaves the on-hold count; who and when are kept.
+- **Total sales** (the sheet's TOTAL SALES): for **OPC invoices** the report's Official (Amount × 1.12, rounded to the
+  peso), because ERIC6 exports their amount before VAT; for every other invoice the Amount. Checked on Finance's sheet:
+  975 of 1,002 OPC rows (the rest typed by hand). The selling price per liter is total sales ÷ liters.
+- **Pricing**: RM is always Non-Standard; otherwise Standard when total sales ≥ SRP per liter × liters − discounts.
+  **Term compliance**: Standard for Prepaid to 120 days.
+- **AS** (P&V structures only): liters (0 for comm type SPECIAL and IH-IH-SM) × the volume rate (the Standard table only
+  when pricing and term are both Standard) + price commission on Standard pricing (liters × (selling price per liter −
+  SRP per liter) × the term's price rate, never below 0), less TP; at least the Non-Standard floor.
+- **SS**: SASI = liters × ₱/L (P&V and SASI, SASI and AMSI). **AMSI** (SASI and AMSI, AMSI) only when the AS isn't paid:
+  the SS gets 50% and the SM 10% of the AS's would-be net (at least the floor). A line with an SC code pays no SS / SM.
+- **TP / SC**: ₱ per liter × liters, to the TP codename / SC person.
+- **Payees are agent codes**: commission is totalled by code; a People record isn't needed. "IH" is in-house: its share
+  isn't paid. A blank code with commission owed holds the line.
+- Each payout is rounded to centavos; the line total is their sum. **A line with an exception pays nothing**: customer
+  not in the list or incomplete, no liters, no SRP (except RM), no rate, unknown or inactive TPF / SC, no payee.
+
+Checked against Finance's sheet (4,078 rows, 2026-12-02), matching each row to the uploaded June and October reports:
+rules, term, liters, SRP, customer channel / structure and total sales agree; on rows Finance didn't edit by hand and
+with no TPF / SC, 41 of 42 give Finance's AS / SS / SM amounts (the other is an OPC row where Finance used the Amount).
+Differences elsewhere come from Finance's hand edits, the DR ONLY / PREPAID rule and products missing from the
+pricelist (open questions 35–39).
 
 ## 1. When commission is earned
 

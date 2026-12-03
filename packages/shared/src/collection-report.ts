@@ -6,10 +6,10 @@
  *
  * Output: Finance's monthly sheet (e.g. `JUNE 2026`), cell for cell. The rules below were derived by
  * reproducing Finance's own June 2026 sheet from its Page 1 (2,428 of 2,441 rows identical; the rest
- * are lines Finance adjusted by hand for credit memos, which the system flags for Finance to edit):
+ * are lines Finance adjusted by hand, which Finance can still edit in the app):
  *
- *  1. CM rows (OR No. starting "CM", credit memos) are not payments — dropped, but remembered so the
- *     line they apply to can be flagged.
+ *  1. CM rows (OR No. starting "CM": credit memos, i.e. deductions) are not payments. They are kept out
+ *     of the sheet and returned as their own list (CreditMemoLine), dated by their CM date.
  *  2. Lines with Quantity 0 (price-adjustment debit memos) are dropped.
  *  3. ERIC6 repeats an invoice line once per payment applied to it (and once per price list it was
  *     priced under). Only the line's LATEST payment is kept — the one that completes collection — and
@@ -160,19 +160,22 @@ export const isCreditMemo = (orNo: string) => orNo.trim().toUpperCase().startsWi
 const lineKey = (l: RawReportLine) =>
   [l.customerName, l.invoiceNo, l.invoiceDate, l.itemNumber, l.itemDescription, D(l.quantity).toFixed(4), D(l.amount).toFixed(4)].join('\u0001');
 
-export interface CreditMemoRef {
-  orNo: string;
-  orDate: string;
-}
-
 export interface SelectedReportLine extends RawReportLine {
   /** 'YYYY-MM' of orDate — the report month this line belongs to. */
   month: string;
-  /** Credit memos ERIC6 shows against this same line (any date). Finance reviews these by hand. */
-  creditMemos: CreditMemoRef[];
+}
+
+/**
+ * A credit memo (CM, a deduction): a `Page 1` row whose OR No. starts with "CM", kept as exported
+ * (its OR No. / OR/CR Date are the CM No. / CM date). Kept apart from the monthly sheet, never in it.
+ */
+export interface CreditMemoLine extends RawReportLine {
+  /** 'YYYY-MM' of the CM date (orDate). */
+  month: string;
 }
 
 export interface ReportSelectionStats {
+  /** CM rows in the upload (repeats of the same CM on the same line included). */
   creditMemoRows: number;
   zeroQuantityRows: number;
   /** Earlier payments of a line (and repeats of the same line under another price list). */
@@ -180,18 +183,21 @@ export interface ReportSelectionStats {
   selected: number;
 }
 
-/** Rules 1–3 for the whole file at once (every month). Rule 4 (order) is applied per month by sortReportLines. */
-export function selectReportLines(lines: readonly RawReportLine[]): { lines: SelectedReportLine[]; stats: ReportSelectionStats } {
-  const creditMemos = new Map<string, CreditMemoRef[]>();
+/**
+ * Rules 1–3 for the whole file at once (every month). Rule 4 (order) is applied per month by sortReportLines.
+ * CM rows come back separately as `creditMemos`, one per CM per line: ERIC6 repeats a line once per price
+ * list, so the same CM No. + date on the same line is kept once (the first in file order).
+ */
+export function selectReportLines(lines: readonly RawReportLine[]): { lines: SelectedReportLine[]; creditMemos: CreditMemoLine[]; stats: ReportSelectionStats } {
+  const creditMemos = new Map<string, CreditMemoLine>();
   const latest = new Map<string, RawReportLine>();
   const stats: ReportSelectionStats = { creditMemoRows: 0, zeroQuantityRows: 0, supersededRows: 0, selected: 0 };
   for (const l of lines) {
     const key = lineKey(l);
     if (isCreditMemo(l.orNo)) {
       stats.creditMemoRows++;
-      const list = creditMemos.get(key) ?? [];
-      if (!list.some((c) => c.orNo === l.orNo && c.orDate === l.orDate)) list.push({ orNo: l.orNo, orDate: l.orDate });
-      creditMemos.set(key, list);
+      const cmKey = [key, l.orNo, l.orDate].join('\u0001');
+      if (!creditMemos.has(cmKey)) creditMemos.set(cmKey, { ...l, month: l.orDate.slice(0, 7) });
       continue;
     }
     if (D(l.quantity).isZero()) {
@@ -201,11 +207,11 @@ export function selectReportLines(lines: readonly RawReportLine[]): { lines: Sel
     const prev = latest.get(key);
     if (!prev || l.orDate > prev.orDate) latest.set(key, l);
   }
-  const selected = [...latest.entries()].map(([key, l]) => ({ ...l, month: l.orDate.slice(0, 7), creditMemos: creditMemos.get(key) ?? [] }));
+  const selected = [...latest.values()].map((l) => ({ ...l, month: l.orDate.slice(0, 7) }));
   selected.sort((a, b) => a.rowNo - b.rowNo);
   stats.selected = selected.length;
   stats.supersededRows = lines.length - stats.creditMemoRows - stats.zeroQuantityRows - selected.length;
-  return { lines: selected, stats };
+  return { lines: selected, creditMemos: [...creditMemos.values()], stats };
 }
 
 /** Rule 4: OR/CR Date newest first; file order within the same date. */

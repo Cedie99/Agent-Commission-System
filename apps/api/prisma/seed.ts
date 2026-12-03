@@ -7,7 +7,7 @@
 import 'dotenv/config';
 import { PrismaClient, Prisma, type Channel, type PricingType, type TermBucket, type RoleCode } from '@prisma/client';
 import bcrypt from 'bcryptjs';
-import { ROLE_CODES } from '@ocs/shared';
+import { ROLE_CODES, WORKBOOK_COMMISSION_RULES } from '@ocs/shared';
 
 const prisma = new PrismaClient();
 const dec = (s: string) => new Prisma.Decimal(s);
@@ -324,6 +324,14 @@ async function main() {
     });
   }
 
+  // Commission rules v1: Finance's Commission Reference sheet (packages/shared/src/commission-rules.ts).
+  // Created once; changes are new versions made in the app.
+  if (!(await prisma.commissionRuleVersion.count())) {
+    await prisma.commissionRuleVersion.create({
+      data: { effectiveFrom: date(RATES_EFFECTIVE_FROM), rules: WORKBOOK_COMMISSION_RULES as unknown as Prisma.InputJsonValue, note: 'From Finance\'s commission workbook (Commission Reference sheet)' },
+    });
+  }
+
   // Import mappings
   for (const [importType, config] of Object.entries(MAPPINGS) as [keyof typeof MAPPINGS, unknown][]) {
     await prisma.importMapping.upsert({
@@ -342,6 +350,7 @@ async function main() {
     rateTables: await prisma.rateTable.count(),
     rateEntries: await prisma.rateEntry.count(),
     engineSettings: await prisma.engineSetting.count(),
+    commissionRuleVersions: await prisma.commissionRuleVersion.count(),
   };
   console.log('Seed complete:', counts);
   console.log(`Users: ${USERS.map((u) => u.email).join(', ')} (password from SEED_DEFAULT_PASSWORD)`);
