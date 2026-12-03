@@ -8,11 +8,14 @@ Step-by-step guide for the AS_WEEKLY flow, using the sample files in `samples/`.
 2. Wait until the status says **VALIDATED**.
 3. Click **Commit**. The data isn't used until you commit it.
 4. Do the same with the **collections** file (`samples/collections-template.xlsx`).
-5. Optional: to load ERIC6 prices, go to **Price List Items** (Data menu) and import the ERIC6 Price List Item
+5. Optional: to load ERIC6 prices, go to **Price Lists** (Data menu) and import the ERIC6 Price List Item
    export (`samples/pricelist-template.xlsx` for a small sample), then **Commit**. The preview marks each row
    **New** (item not saved yet), **Updated** (an item already saved whose price or details changed; "What changes"
    shows old → new) or **Already imported** (no change, skipped). A new price is added from its effective date and
-   the earlier price is kept. You can see them in its **Saved prices** tab.
+   the earlier price is kept. In its **Saved prices** tab you can search them (type part of an item number,
+   description or price list name, then **Search**; **Group** shows every list of one product line, such as all
+   PLATINUM lists), and Finance or Admin can correct a unit price by clicking
+   the item's row (or its pencil). A corrected price is marked **Edited**; ERIC6 is not changed.
    They are reference data: commissions don't use them yet (open question #24).
 
 ## Step 2: Create a compute run
