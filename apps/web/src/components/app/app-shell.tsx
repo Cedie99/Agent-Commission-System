@@ -72,7 +72,7 @@ const NAV: NavSection[] = [
   },
   {
     section: 'Reference',
-    items: [{ to: '/price-list-items', label: 'Price List Items', icon: Tags, perm: 'imports:read' }],
+    items: [{ to: '/price-lists', label: 'Price Lists', icon: Tags, perm: 'imports:read' }],
   },
   {
     section: 'Admin',
@@ -116,6 +116,7 @@ const CRUMBS: Record<string, string> = {
   'commission-rules': 'Commission rules',
   'tp-sc': 'TP & SC',
   commission: 'Commission worksheet',
+  'price-lists': 'Price Lists',
   users: 'Users',
   rates: 'Rates & Pricelists',
   runs: 'Compute Runs',

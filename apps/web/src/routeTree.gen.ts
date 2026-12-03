@@ -21,6 +21,7 @@ import { Route as AppLedgersRouteImport } from './routes/_app/ledgers'
 import { Route as AppMasterDataRouteImport } from './routes/_app/master-data'
 import { Route as AppPeopleRouteImport } from './routes/_app/people'
 import { Route as AppPriceListItemsRouteImport } from './routes/_app/price-list-items'
+import { Route as AppPriceListsRouteImport } from './routes/_app/price-lists'
 import { Route as AppPricelistsRouteImport } from './routes/_app/pricelists'
 import { Route as AppRatesRouteImport } from './routes/_app/rates'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
@@ -89,6 +90,11 @@ const AppPriceListItemsRoute = AppPriceListItemsRouteImport.update({
   path: '/price-list-items',
   getParentRoute: () => AppRoute,
 } as any)
+const AppPriceListsRoute = AppPriceListsRouteImport.update({
+  id: '/price-lists',
+  path: '/price-lists',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppPricelistsRoute = AppPricelistsRouteImport.update({
   id: '/pricelists',
   path: '/pricelists',
@@ -142,6 +148,7 @@ export interface FileRoutesByFullPath {
   '/master-data': typeof AppMasterDataRoute
   '/people': typeof AppPeopleRoute
   '/price-list-items': typeof AppPriceListItemsRoute
+  '/price-lists': typeof AppPriceListsRoute
   '/pricelists': typeof AppPricelistsRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
@@ -162,6 +169,7 @@ export interface FileRoutesByTo {
   '/master-data': typeof AppMasterDataRoute
   '/people': typeof AppPeopleRoute
   '/price-list-items': typeof AppPriceListItemsRoute
+  '/price-lists': typeof AppPriceListsRoute
   '/pricelists': typeof AppPricelistsRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
@@ -185,6 +193,7 @@ export interface FileRoutesById {
   '/_app/master-data': typeof AppMasterDataRoute
   '/_app/people': typeof AppPeopleRoute
   '/_app/price-list-items': typeof AppPriceListItemsRoute
+  '/_app/price-lists': typeof AppPriceListsRoute
   '/_app/pricelists': typeof AppPricelistsRoute
   '/_app/rates': typeof AppRatesRoute
   '/_app/settings': typeof AppSettingsRoute
@@ -209,6 +218,7 @@ export interface FileRouteTypes {
     | '/master-data'
     | '/people'
     | '/price-list-items'
+    | '/price-lists'
     | '/pricelists'
     | '/rates'
     | '/settings'
@@ -229,6 +239,7 @@ export interface FileRouteTypes {
     | '/master-data'
     | '/people'
     | '/price-list-items'
+    | '/price-lists'
     | '/pricelists'
     | '/rates'
     | '/settings'
@@ -251,6 +262,7 @@ export interface FileRouteTypes {
     | '/_app/master-data'
     | '/_app/people'
     | '/_app/price-list-items'
+    | '/_app/price-lists'
     | '/_app/pricelists'
     | '/_app/rates'
     | '/_app/settings'
@@ -353,6 +365,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPriceListItemsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/price-lists': {
+      id: '/_app/price-lists'
+      path: '/price-lists'
+      fullPath: '/price-lists'
+      preLoaderRoute: typeof AppPriceListsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/pricelists': {
       id: '/_app/pricelists'
       path: '/pricelists'
@@ -422,6 +441,7 @@ interface AppRouteChildren {
   AppMasterDataRoute: typeof AppMasterDataRoute
   AppPeopleRoute: typeof AppPeopleRoute
   AppPriceListItemsRoute: typeof AppPriceListItemsRoute
+  AppPriceListsRoute: typeof AppPriceListsRoute
   AppPricelistsRoute: typeof AppPricelistsRoute
   AppRatesRoute: typeof AppRatesRoute
   AppSettingsRoute: typeof AppSettingsRoute
@@ -443,6 +463,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppMasterDataRoute: AppMasterDataRoute,
   AppPeopleRoute: AppPeopleRoute,
   AppPriceListItemsRoute: AppPriceListItemsRoute,
+  AppPriceListsRoute: AppPriceListsRoute,
   AppPricelistsRoute: AppPricelistsRoute,
   AppRatesRoute: AppRatesRoute,
   AppSettingsRoute: AppSettingsRoute,

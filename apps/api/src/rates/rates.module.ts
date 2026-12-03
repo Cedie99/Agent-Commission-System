@@ -2,8 +2,10 @@ import { BadRequestException, Body, ConflictException, Controller, Get, Injectab
 import { serializeRuleSet } from '@ocs/engine';
 import { Prisma } from '@prisma/client';
 import {
+  NO_PRICE_LIST_GROUP,
   PricelistDto,
   RateTableDto,
+  UpdateListPriceDto,
   zIsoDate,
   zPaging,
   type ErpPriceListItemView,
@@ -18,6 +20,8 @@ import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth
 import { dateFromIso, dateFromIsoOrNull, isoDate, isoDateOrNull, toPrisma, wireReq } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
+import { currentEdits, PRICE_EDIT_ACTION, searchWords, type PriceEditLog } from './erp-prices';
+import { priceListGroups } from './price-list-groups';
 import { RuleSetResolver } from './ruleset.resolver';
 
 const NewVersionDto = z.object({ effectiveFrom: zIsoDate, name: z.string().trim().min(1).max(200).optional() });
@@ -25,6 +29,8 @@ type NewVersionDto = z.infer<typeof NewVersionDto>;
 
 const ErpItemsQuery = zPaging.extend({
   priceList: z.string().trim().min(1).optional(),
+  /** A group's key, or NO_PRICE_LIST_GROUP. */
+  group: z.string().trim().min(1).optional(),
   /** Only the price in effect on this date for each price list + item + U/M. Omit for every version. */
   asOf: z.preprocess((v) => (v === '' ? undefined : v), zIsoDate.optional()),
 });
@@ -147,19 +153,22 @@ export class RatesService {
     return this.tableView(created);
   }
 
-  // ─────────── ERIC6 price lists (Price List Items page; reference only) ───────────
+  // ─────────── ERIC6 price lists (Price Lists page; reference only) ───────────
 
   async listErpPriceLists(): Promise<ErpPriceListSummary[]> {
     const rows = await this.prisma.erpPriceListItem.groupBy({ by: ['priceList'], _count: { _all: true }, _max: { effectiveFrom: true }, orderBy: { priceList: 'asc' } });
-    return rows.map((r) => ({ name: r.priceList, rowCount: r._count._all, latestEffectiveFrom: isoDate(r._max.effectiveFrom!) }));
+    const groups = priceListGroups(rows.map((r) => r.priceList));
+    return rows.map((r) => ({ name: r.priceList, group: groups.get(r.priceList) ?? null, rowCount: r._count._all, latestEffectiveFrom: isoDate(r._max.effectiveFrom!) }));
   }
 
   async listErpPriceListItems(q: ErpItemsQuery): Promise<Paged<ErpPriceListItemView>> {
     const conds: Prisma.Sql[] = [];
     if (q.priceList) conds.push(Prisma.sql`"priceList" = ${q.priceList}`);
-    if (q.q) {
-      const like = `%${q.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-      conds.push(Prisma.sql`("itemCode" ILIKE ${like} OR "itemDescription" ILIKE ${like})`);
+    if (q.group) conds.push(Prisma.sql`"priceList" = ANY(${await this.priceListsInGroup(q.group)}::text[])`);
+    // Every word must appear in the item number, the description or the price list name.
+    for (const word of searchWords(q.q)) {
+      const like = `%${word.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      conds.push(Prisma.sql`("itemCode" ILIKE ${like} OR "itemDescription" ILIKE ${like} OR "priceList" ILIKE ${like})`);
     }
     if (q.asOf) conds.push(Prisma.sql`"effectiveFrom" <= ${q.asOf}::date`);
     const where = conds.length ? Prisma.sql`WHERE ${Prisma.join(conds, ' AND ')}` : Prisma.empty;
@@ -171,8 +180,30 @@ export class RatesService {
       this.prisma.$queryRaw<ErpPriceListRow[]>`SELECT * FROM (${base}) t ORDER BY "priceList", "itemCode", "unit", "effectiveFrom" DESC LIMIT ${q.pageSize} OFFSET ${(q.page - 1) * q.pageSize}`,
       this.prisma.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM (${base}) t`,
     ]);
-    return {
-      items: rows.map((r) => ({
+    return { items: await this.erpItemViews(rows), total: Number(count[0]?.n ?? 0), page: q.page, pageSize: q.pageSize };
+  }
+
+  private async priceListsInGroup(key: string): Promise<string[]> {
+    const rows = await this.prisma.erpPriceListItem.groupBy({ by: ['priceList'] });
+    const names = rows.map((r) => r.priceList);
+    const groups = priceListGroups(names);
+    return names.filter((n) => (groups.get(n)?.key ?? NO_PRICE_LIST_GROUP) === key);
+  }
+
+  /** Rows for the screen, with who last changed a price by hand (from the audit log). */
+  private async erpItemViews(rows: ErpPriceListRow[]): Promise<ErpPriceListItemView[]> {
+    const logs = await this.prisma.auditLog.findMany({
+      where: { entity: 'ErpPriceListItem', action: PRICE_EDIT_ACTION, entityId: { in: rows.map((r) => r.id) } },
+      orderBy: { id: 'asc' },
+      select: { entityId: true, at: true, userId: true, before: true, after: true },
+    });
+    const edits = currentEdits(logs as PriceEditLog[], new Map(rows.map((r) => [r.id, r.unitPrice.toFixed(5)])));
+    const userIds = [...new Set([...edits.values()].flatMap((e) => (e.userId ? [e.userId] : [])))];
+    const users = userIds.length ? await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, email: true } }) : [];
+    const emails = new Map(users.map((u) => [u.id, u.email]));
+    return rows.map((r) => {
+      const e = edits.get(r.id);
+      return {
         id: r.id,
         priceList: r.priceList,
         itemCode: r.itemCode,
@@ -185,11 +216,34 @@ export class RatesService {
         discount3: r.discount3.toFixed(5),
         priceBreak: r.priceBreak,
         remarks: r.remarks,
-      })),
-      total: Number(count[0]?.n ?? 0),
-      page: q.page,
-      pageSize: q.pageSize,
-    };
+        edited: e ? { from: e.from, by: (e.userId && emails.get(e.userId)) || 'unknown user', at: e.at.toISOString() } : null,
+      };
+    });
+  }
+
+  /** Change one saved unit price by hand. Only that row: other units, lists and effective dates keep theirs. */
+  async updateErpPrice(id: string, dto: UpdateListPriceDto, user: RequestUser): Promise<ErpPriceListItemView> {
+    if (dto.unitPrice === dto.was) throw new BadRequestException('The new price is the same as the saved price');
+    const row = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.erpPriceListItem.updateMany({ where: { id, unitPrice: toPrisma(dto.was) }, data: { unitPrice: toPrisma(dto.unitPrice) } });
+      const after = await tx.erpPriceListItem.findUnique({ where: { id } });
+      if (!after) throw new NotFoundException('This price is no longer saved');
+      if (count === 0) throw new ConflictException(`The saved price is now ${after.unitPrice.toFixed(5)}. Search again, then edit it.`);
+      const key = { priceList: after.priceList, itemCode: after.itemCode, unit: after.unit, effectiveFrom: isoDate(after.effectiveFrom) };
+      await this.audit.log(
+        {
+          userId: user.id,
+          action: PRICE_EDIT_ACTION,
+          entity: 'ErpPriceListItem',
+          entityId: id,
+          before: { ...key, unitPrice: dto.was },
+          after: { ...key, unitPrice: dto.unitPrice },
+        },
+        tx,
+      );
+      return after;
+    });
+    return (await this.erpItemViews([row]))[0]!;
   }
 
   // ─────────── pricelists ───────────
@@ -361,6 +415,12 @@ export class RatesController {
   @RequirePermission('rates:read')
   listErpPriceListItems(@Query(new ZodPipe(ErpItemsQuery)) q: ErpItemsQuery) {
     return this.rates.listErpPriceListItems(q);
+  }
+
+  @Put('erp-price-lists/items/:id/price')
+  @RequirePermission('rates:write')
+  updateErpPrice(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(UpdateListPriceDto)) dto: UpdateListPriceDto, @CurrentUser() u: RequestUser) {
+    return this.rates.updateErpPrice(id, dto, u);
   }
 
   @Get('pricelists')

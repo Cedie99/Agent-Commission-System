@@ -438,7 +438,7 @@ export class ImportsService implements OnModuleInit {
     const batch = await this.prisma.importBatch.findUnique({ where: { id: batchId } });
     if (!batch) throw new NotFoundException();
     if (await this.prisma.erpPriceListItem.count({ where: { batchId } })) {
-      throw new ConflictException('This price list import saved prices that are still in use (Price List Items → Saved prices), so it cannot be deleted');
+      throw new ConflictException('This price list import saved prices that are still in use (Price Lists → Saved prices), so it cannot be deleted');
     }
     const [reportLines, creditMemos, adjustedLines, invoiceLines, collections] = await Promise.all([
       this.prisma.collectionReportLine.count({ where: { batchId } }),

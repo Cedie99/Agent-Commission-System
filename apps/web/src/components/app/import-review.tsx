@@ -1,5 +1,5 @@
 /**
- * Shared by the Imports page (sales, collections) and the Price List Items page:
+ * Shared by the Imports page (sales, collections) and the Price Lists page:
  * sending a file, the preview with Commit / Discard, and the import history.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';

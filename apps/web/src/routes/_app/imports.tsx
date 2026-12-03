@@ -48,7 +48,7 @@ function ImportsPage() {
   const [month, setMonth] = useState('');
 
   const history = useQuery({
-    // Deposit collection uploads only; price lists have their own page (Price List Items).
+    // Deposit collection uploads only; price lists have their own page (Price Lists).
     queryKey: ['imports', 'COLLECTIONS'],
     queryFn: () => api<ImportBatchView[]>('/imports?type=COLLECTIONS'),
     refetchInterval: (q) => (q.state.data?.some((b) => BUSY.includes(b.status)) ? 1000 : false),
@@ -127,8 +127,8 @@ function ImportsPage() {
               <p className="mt-2">If the workbook has several sheets, the one named “Page 1” is read. A sample is in /samples.</p>
               <p className="mt-1">
                 Importing ERIC6 prices? Use{' '}
-                <Link to="/price-list-items" className="text-primary underline">
-                  Price List Items
+                <Link to="/price-lists" className="text-primary underline">
+                  Price Lists
                 </Link>
                 .
               </p>

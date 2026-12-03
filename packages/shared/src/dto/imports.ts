@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ReportAgent, ReportCells, ReportSelectionStats } from '../collection-report';
 import { IMPORT_TYPES, type ImportType } from '../enums';
-import { D, isDecimalString } from '../money';
+import { D, isDecimalString, type Decimal } from '../money';
 import { cellToIsoDate, zYearMonth } from '../zod';
 
 /**
@@ -9,7 +9,7 @@ import { cellToIsoDate, zYearMonth } from '../zod';
  *  - COLLECTIONS: ERIC6's raw deposit collection report (the `Page 1` sheet, headers in RAW_REPORT_HEADERS),
  *    exactly as exported. Fixed format, no column mapping. The system builds Finance's monthly sheet from it
  *    (packages/shared/src/collection-report.ts).
- *  - PRICELIST: the ERIC6 "Price List Item" export (Price List Items page). Read through a column mapping
+ *  - PRICELIST: the ERIC6 "Price List Item" export (Price Lists page). Read through a column mapping
  *    (ImportMapping.config), previewed, then committed into ErpPriceListItem.
  * SALES is retired: no new uploads; older batches stay listed.
  */
@@ -138,7 +138,7 @@ export function priceListRowSchema(trueValues: string[]) {
 }
 export type PriceListRow = z.infer<ReturnType<typeof priceListRowSchema>>;
 
-/** A stored ERIC6 price list row (Price List Items → Saved prices). Prices are 5 dp strings. */
+/** A stored ERIC6 price list row (Price Lists → Saved prices). Prices are 5 dp strings. */
 export interface ErpPriceListItemView {
   id: string;
   priceList: string;
@@ -152,10 +152,57 @@ export interface ErpPriceListItemView {
   discount3: string;
   priceBreak: boolean;
   remarks: string | null;
+  /** Set when the unit price was last changed by hand in the app (Saved prices → Edit). */
+  edited: ErpPriceEdit | null;
 }
+
+/** A unit price changed by hand: what it was before, who changed it and when. */
+export interface ErpPriceEdit {
+  from: string;
+  by: string;
+  at: string;
+}
+
+const TYPED_PRICE_RE = /^(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$/;
+const PRICE_LIMIT = D('10000000000000'); // Decimal(18,5): 13 digits before the point
+
+/** A price typed by a person: "1800", "1,800.50" or "₱12.34567". Throws a message to show when it isn't one. */
+export function parseListPrice(text: string): Decimal {
+  const s = text.trim().replace(/^₱\s*/, '');
+  if (s === '') throw new Error('Enter a price');
+  if (s.startsWith('-')) throw new Error('A price cannot be negative');
+  if (!TYPED_PRICE_RE.test(s)) throw new Error('Enter a number like 1800 or 1,800.50');
+  const d = D(s.replace(/,/g, ''));
+  if (d.decimalPlaces() > PRICELIST_DP) throw new Error(`Use at most ${PRICELIST_DP} decimal places`);
+  if (d.gte(PRICE_LIMIT)) throw new Error('The price is too large');
+  return d;
+}
+
+const zListPrice = z.string().transform((v, ctx) => {
+  try {
+    return parseListPrice(v).toFixed(PRICELIST_DP);
+  } catch (e) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message: e instanceof Error ? e.message : 'Not a price' });
+    return z.NEVER;
+  }
+});
+
+/** PUT /rates/erp-price-lists/items/:id/price. `was` is the price on screen; a newer saved price is not overwritten. */
+export const UpdateListPriceDto = z.object({ unitPrice: zListPrice, was: zListPrice });
+export type UpdateListPriceDto = z.infer<typeof UpdateListPriceDto>;
+
+/** Price lists that come in several versions, e.g. every PLATINUM list. Read from their names. */
+export interface PriceListGroup {
+  key: string;
+  label: string;
+}
+
+/** As the `group` filter: the price lists that belong to no group. */
+export const NO_PRICE_LIST_GROUP = '*';
 
 export interface ErpPriceListSummary {
   name: string;
+  group: PriceListGroup | null;
   rowCount: number;
   latestEffectiveFrom: string;
 }

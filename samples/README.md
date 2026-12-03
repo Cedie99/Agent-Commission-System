@@ -33,7 +33,7 @@ customer names, amounts and staff codes). Upload one on **Every month → Deposi
 ## `pricelist-template.xlsx` / `.csv`
 
 Follows the real ERIC6 "Price List Item" export layout: row 1 holds ERIC6's field IDs (PriceListId, ItemId…), row 2
-the labels, data from row 3. The price lists are invented. Import it with **Price List Items → Import price list items**.
+the labels, data from row 3. The price lists are invented. Import it with **Price Lists → Import price lists**.
 
 ## `eric6-raw-report-*.csv`
 
