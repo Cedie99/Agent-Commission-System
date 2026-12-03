@@ -5,7 +5,7 @@
  * OCTOBER 2026 report. The smoke test (scripts/smoke.ts) checks the API against it.
  *
  * Also generates /samples/pricelist-template.{xlsx,csv}: the ERIC6 "Price List Item" export layout for the
- * Price List Items page (row 1 = ERIC6 field IDs, row 2 = labels, data from row 3).
+ * Price Lists page (row 1 = ERIC6 field IDs, row 2 = labels, data from row 3).
  *
  *   pnpm samples
  */

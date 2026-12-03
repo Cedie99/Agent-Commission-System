@@ -43,8 +43,8 @@ is still genuinely unanswered — the system still raises an EXCEPTION rather th
 
 ## Raised by the ERIC6 price list import (also unanswered)
 
-The ERIC6 "Price List Item" export (Price List Items page) has 590 price lists. It is stored as
-imported in `ErpPriceListItem` and shown in Price List Items → Saved prices. Nothing reads it for
+The ERIC6 "Price List Item" export (Price Lists page) has 590 price lists. It is stored as
+imported in `ErpPriceListItem` and shown in Price Lists → Saved prices, where Finance or Admin can correct a unit price. Nothing reads it for
 commission yet.
 
 | # | Question | Current behaviour | Where |
@@ -53,4 +53,6 @@ commission yet.
 | 25 | **Which unit of measure is an invoice line priced in?** ERIC6 prices an item per U/M, and 443 list + item pairs have more than one (e.g. BOX and BOTTLE). The sales export has no U/M column today, and the product master has one liters-per-unit. | Not used (see #24) | Sales import mapping (add a U/M field) and the SRP lookup |
 | 26 | **Are ERIC6 item numbers the product codes in the sales export?** Price list items look like `AA0000-O`; the dev seed uses LUB-0001 | Price list items aren't linked to Products | `ErpPriceListItem.itemCode` vs `Product.eric6Code` |
 | 27 | **What do Discount 1–3 and Price Break mean, and do they matter for commission?** In the current export they are all 0 / No | Stored, not used | `ErpPriceListItem` |
-| 28 | **Are ₱0.00 prices real?** 148 rows (143 in SPECIAL PRICELIST, 1 each in COMET SRP and DRO COMET SRP) | Imported with a warning | Price List Items preview |
+| 28 | **Are ₱0.00 prices real?** 148 rows (143 in SPECIAL PRICELIST, 1 each in COMET SRP and DRO COMET SRP) | Imported with a warning | Price Lists preview |
+| 29 | **Should a unit price corrected by hand survive the next ERIC6 import?** | No. If the import has a different price for the same list, item, unit and date, its preview shows Updated (edited price → ERIC6 price), and committing it replaces the edited price | `planPriceListRows` in `apps/api/src/imports/parse.ts` |
+| 30 | **Which price lists belong together as a group?** The export has no group field | Only for filtering Saved prices: lists that start with the same word and come in several versions (Dealer, Distributor, SRP, %, days, size, month) are one group, with or without "DRO". Every other list is under Other price lists | `priceListGroups` in `apps/api/src/rates/price-list-groups.ts` |

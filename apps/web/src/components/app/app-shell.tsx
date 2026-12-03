@@ -28,7 +28,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     section: 'Data',
     items: [
       { to: '/imports', label: 'Imports', icon: Upload, perm: 'imports:read' },
-      { to: '/price-list-items', label: 'Price List Items', icon: Tags, perm: 'imports:read' },
+      { to: '/price-lists', label: 'Price Lists', icon: Tags, perm: 'imports:read' },
     ],
   },
   {
@@ -62,7 +62,7 @@ export function requiredPermission(pathname: string): Permission | null {
 const CRUMBS: Record<string, string> = {
   '': 'Dashboard',
   imports: 'Imports',
-  'price-list-items': 'Price List Items',
+  'price-lists': 'Price Lists',
   users: 'Users',
   rates: 'Rates & Pricelists',
   runs: 'Compute Runs',

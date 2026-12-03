@@ -38,7 +38,7 @@ import { fmtDateTime, plural, timeAgo } from '@/lib/utils';
 const FEATURES: { to: string; label: string; text: string; icon: LucideIcon }[] = [
   { to: '/users', label: 'Users', text: 'Sign-in accounts, roles and access', icon: UserCog },
   { to: '/imports', label: 'Imports', text: 'Upload the ERIC6 deposit collection report and get the monthly sheet', icon: Upload },
-  { to: '/price-list-items', label: 'Price List Items', text: 'Import ERIC6 price lists and look up saved prices', icon: Tags },
+  { to: '/price-lists', label: 'Price Lists', text: 'Import ERIC6 price lists, and search or correct saved prices', icon: Tags },
   { to: '/settings', label: 'Settings', text: 'AGENT / TYPE list, and how price list files are read', icon: Settings },
 ];
 
@@ -255,7 +255,7 @@ function AtAGlance({ view: v }: { view: AdminOverviewView | undefined }) {
           sub={reports.length ? `Latest: ${reports[0]!.fileName}` : 'Nothing uploaded yet'}
         />
       </Link>
-      <Link to="/price-list-items" className={tile}>
+      <Link to="/price-lists" className={tile}>
         <StatTile
           icon={Tags}
           label="Price list imports"
