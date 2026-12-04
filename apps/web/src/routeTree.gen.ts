@@ -12,14 +12,21 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
+import { Route as AppCommissionRouteImport } from './routes/_app/commission'
+import { Route as AppCommissionRulesRouteImport } from './routes/_app/commission-rules'
+import { Route as AppCustomersRouteImport } from './routes/_app/customers'
 import { Route as AppExceptionsRouteImport } from './routes/_app/exceptions'
 import { Route as AppImportsRouteImport } from './routes/_app/imports'
 import { Route as AppLedgersRouteImport } from './routes/_app/ledgers'
+import { Route as AppMasterDataRouteImport } from './routes/_app/master-data'
+import { Route as AppPeopleRouteImport } from './routes/_app/people'
 import { Route as AppPriceListItemsRouteImport } from './routes/_app/price-list-items'
 import { Route as AppPriceListsRouteImport } from './routes/_app/price-lists'
+import { Route as AppPricelistsRouteImport } from './routes/_app/pricelists'
 import { Route as AppRatesRouteImport } from './routes/_app/rates'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppStatementsRouteImport } from './routes/_app/statements'
+import { Route as AppTpScRouteImport } from './routes/_app/tp-sc'
 import { Route as AppUsersRouteImport } from './routes/_app/users'
 import { Route as AppRunsIndexRouteImport } from './routes/_app/runs/index'
 import { Route as AppRunsRunIdRouteImport } from './routes/_app/runs/$runId'
@@ -38,6 +45,21 @@ const AppIndexRoute = AppIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AppRoute,
 } as any)
+const AppCommissionRoute = AppCommissionRouteImport.update({
+  id: '/commission',
+  path: '/commission',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppCommissionRulesRoute = AppCommissionRulesRouteImport.update({
+  id: '/commission-rules',
+  path: '/commission-rules',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppCustomersRoute = AppCustomersRouteImport.update({
+  id: '/customers',
+  path: '/customers',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppExceptionsRoute = AppExceptionsRouteImport.update({
   id: '/exceptions',
   path: '/exceptions',
@@ -53,6 +75,16 @@ const AppLedgersRoute = AppLedgersRouteImport.update({
   path: '/ledgers',
   getParentRoute: () => AppRoute,
 } as any)
+const AppMasterDataRoute = AppMasterDataRouteImport.update({
+  id: '/master-data',
+  path: '/master-data',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPeopleRoute = AppPeopleRouteImport.update({
+  id: '/people',
+  path: '/people',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppPriceListItemsRoute = AppPriceListItemsRouteImport.update({
   id: '/price-list-items',
   path: '/price-list-items',
@@ -61,6 +93,11 @@ const AppPriceListItemsRoute = AppPriceListItemsRouteImport.update({
 const AppPriceListsRoute = AppPriceListsRouteImport.update({
   id: '/price-lists',
   path: '/price-lists',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPricelistsRoute = AppPricelistsRouteImport.update({
+  id: '/pricelists',
+  path: '/pricelists',
   getParentRoute: () => AppRoute,
 } as any)
 const AppRatesRoute = AppRatesRouteImport.update({
@@ -76,6 +113,11 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
 const AppStatementsRoute = AppStatementsRouteImport.update({
   id: '/statements',
   path: '/statements',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppTpScRoute = AppTpScRouteImport.update({
+  id: '/tp-sc',
+  path: '/tp-sc',
   getParentRoute: () => AppRoute,
 } as any)
 const AppUsersRoute = AppUsersRouteImport.update({
@@ -97,28 +139,42 @@ const AppRunsRunIdRoute = AppRunsRunIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/login': typeof LoginRoute
+  '/commission': typeof AppCommissionRoute
+  '/commission-rules': typeof AppCommissionRulesRoute
+  '/customers': typeof AppCustomersRoute
   '/exceptions': typeof AppExceptionsRoute
   '/imports': typeof AppImportsRoute
   '/ledgers': typeof AppLedgersRoute
+  '/master-data': typeof AppMasterDataRoute
+  '/people': typeof AppPeopleRoute
   '/price-list-items': typeof AppPriceListItemsRoute
   '/price-lists': typeof AppPriceListsRoute
+  '/pricelists': typeof AppPricelistsRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
   '/statements': typeof AppStatementsRoute
+  '/tp-sc': typeof AppTpScRoute
   '/users': typeof AppUsersRoute
   '/runs/$runId': typeof AppRunsRunIdRoute
   '/runs/': typeof AppRunsIndexRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
+  '/commission': typeof AppCommissionRoute
+  '/commission-rules': typeof AppCommissionRulesRoute
+  '/customers': typeof AppCustomersRoute
   '/exceptions': typeof AppExceptionsRoute
   '/imports': typeof AppImportsRoute
   '/ledgers': typeof AppLedgersRoute
+  '/master-data': typeof AppMasterDataRoute
+  '/people': typeof AppPeopleRoute
   '/price-list-items': typeof AppPriceListItemsRoute
   '/price-lists': typeof AppPriceListsRoute
+  '/pricelists': typeof AppPricelistsRoute
   '/rates': typeof AppRatesRoute
   '/settings': typeof AppSettingsRoute
   '/statements': typeof AppStatementsRoute
+  '/tp-sc': typeof AppTpScRoute
   '/users': typeof AppUsersRoute
   '/': typeof AppIndexRoute
   '/runs/$runId': typeof AppRunsRunIdRoute
@@ -128,14 +184,21 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/login': typeof LoginRoute
+  '/_app/commission': typeof AppCommissionRoute
+  '/_app/commission-rules': typeof AppCommissionRulesRoute
+  '/_app/customers': typeof AppCustomersRoute
   '/_app/exceptions': typeof AppExceptionsRoute
   '/_app/imports': typeof AppImportsRoute
   '/_app/ledgers': typeof AppLedgersRoute
+  '/_app/master-data': typeof AppMasterDataRoute
+  '/_app/people': typeof AppPeopleRoute
   '/_app/price-list-items': typeof AppPriceListItemsRoute
   '/_app/price-lists': typeof AppPriceListsRoute
+  '/_app/pricelists': typeof AppPricelistsRoute
   '/_app/rates': typeof AppRatesRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/statements': typeof AppStatementsRoute
+  '/_app/tp-sc': typeof AppTpScRoute
   '/_app/users': typeof AppUsersRoute
   '/_app/': typeof AppIndexRoute
   '/_app/runs/$runId': typeof AppRunsRunIdRoute
@@ -146,28 +209,42 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/login'
+    | '/commission'
+    | '/commission-rules'
+    | '/customers'
     | '/exceptions'
     | '/imports'
     | '/ledgers'
+    | '/master-data'
+    | '/people'
     | '/price-list-items'
     | '/price-lists'
+    | '/pricelists'
     | '/rates'
     | '/settings'
     | '/statements'
+    | '/tp-sc'
     | '/users'
     | '/runs/$runId'
     | '/runs/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
+    | '/commission'
+    | '/commission-rules'
+    | '/customers'
     | '/exceptions'
     | '/imports'
     | '/ledgers'
+    | '/master-data'
+    | '/people'
     | '/price-list-items'
     | '/price-lists'
+    | '/pricelists'
     | '/rates'
     | '/settings'
     | '/statements'
+    | '/tp-sc'
     | '/users'
     | '/'
     | '/runs/$runId'
@@ -176,14 +253,21 @@ export interface FileRouteTypes {
     | '__root__'
     | '/_app'
     | '/login'
+    | '/_app/commission'
+    | '/_app/commission-rules'
+    | '/_app/customers'
     | '/_app/exceptions'
     | '/_app/imports'
     | '/_app/ledgers'
+    | '/_app/master-data'
+    | '/_app/people'
     | '/_app/price-list-items'
     | '/_app/price-lists'
+    | '/_app/pricelists'
     | '/_app/rates'
     | '/_app/settings'
     | '/_app/statements'
+    | '/_app/tp-sc'
     | '/_app/users'
     | '/_app/'
     | '/_app/runs/$runId'
@@ -218,6 +302,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppIndexRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/commission': {
+      id: '/_app/commission'
+      path: '/commission'
+      fullPath: '/commission'
+      preLoaderRoute: typeof AppCommissionRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/commission-rules': {
+      id: '/_app/commission-rules'
+      path: '/commission-rules'
+      fullPath: '/commission-rules'
+      preLoaderRoute: typeof AppCommissionRulesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/customers': {
+      id: '/_app/customers'
+      path: '/customers'
+      fullPath: '/customers'
+      preLoaderRoute: typeof AppCustomersRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/exceptions': {
       id: '/_app/exceptions'
       path: '/exceptions'
@@ -239,6 +344,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppLedgersRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/master-data': {
+      id: '/_app/master-data'
+      path: '/master-data'
+      fullPath: '/master-data'
+      preLoaderRoute: typeof AppMasterDataRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/people': {
+      id: '/_app/people'
+      path: '/people'
+      fullPath: '/people'
+      preLoaderRoute: typeof AppPeopleRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/price-list-items': {
       id: '/_app/price-list-items'
       path: '/price-list-items'
@@ -251,6 +370,13 @@ declare module '@tanstack/react-router' {
       path: '/price-lists'
       fullPath: '/price-lists'
       preLoaderRoute: typeof AppPriceListsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/pricelists': {
+      id: '/_app/pricelists'
+      path: '/pricelists'
+      fullPath: '/pricelists'
+      preLoaderRoute: typeof AppPricelistsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/rates': {
@@ -272,6 +398,13 @@ declare module '@tanstack/react-router' {
       path: '/statements'
       fullPath: '/statements'
       preLoaderRoute: typeof AppStatementsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/tp-sc': {
+      id: '/_app/tp-sc'
+      path: '/tp-sc'
+      fullPath: '/tp-sc'
+      preLoaderRoute: typeof AppTpScRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/users': {
@@ -299,14 +432,21 @@ declare module '@tanstack/react-router' {
 }
 
 interface AppRouteChildren {
+  AppCommissionRoute: typeof AppCommissionRoute
+  AppCommissionRulesRoute: typeof AppCommissionRulesRoute
+  AppCustomersRoute: typeof AppCustomersRoute
   AppExceptionsRoute: typeof AppExceptionsRoute
   AppImportsRoute: typeof AppImportsRoute
   AppLedgersRoute: typeof AppLedgersRoute
+  AppMasterDataRoute: typeof AppMasterDataRoute
+  AppPeopleRoute: typeof AppPeopleRoute
   AppPriceListItemsRoute: typeof AppPriceListItemsRoute
   AppPriceListsRoute: typeof AppPriceListsRoute
+  AppPricelistsRoute: typeof AppPricelistsRoute
   AppRatesRoute: typeof AppRatesRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppStatementsRoute: typeof AppStatementsRoute
+  AppTpScRoute: typeof AppTpScRoute
   AppUsersRoute: typeof AppUsersRoute
   AppIndexRoute: typeof AppIndexRoute
   AppRunsRunIdRoute: typeof AppRunsRunIdRoute
@@ -314,14 +454,21 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppCommissionRoute: AppCommissionRoute,
+  AppCommissionRulesRoute: AppCommissionRulesRoute,
+  AppCustomersRoute: AppCustomersRoute,
   AppExceptionsRoute: AppExceptionsRoute,
   AppImportsRoute: AppImportsRoute,
   AppLedgersRoute: AppLedgersRoute,
+  AppMasterDataRoute: AppMasterDataRoute,
+  AppPeopleRoute: AppPeopleRoute,
   AppPriceListItemsRoute: AppPriceListItemsRoute,
   AppPriceListsRoute: AppPriceListsRoute,
+  AppPricelistsRoute: AppPricelistsRoute,
   AppRatesRoute: AppRatesRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppStatementsRoute: AppStatementsRoute,
+  AppTpScRoute: AppTpScRoute,
   AppUsersRoute: AppUsersRoute,
   AppIndexRoute: AppIndexRoute,
   AppRunsRunIdRoute: AppRunsRunIdRoute,

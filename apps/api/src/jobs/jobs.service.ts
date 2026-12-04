@@ -4,6 +4,7 @@ import PgBoss from 'pg-boss';
 export const QUEUES = {
   IMPORT_VALIDATE: 'import-validate',
   RUN_COMPUTE: 'run-compute',
+  MASTER_VALIDATE: 'master-data-validate',
 } as const;
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 

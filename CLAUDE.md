@@ -3,9 +3,10 @@
 Internal web app. Finance uploads ERIC6 (Jupiter Systems)'s raw deposit collection report (the `Page 1` sheet, Excel/CSV,
 no API) and the app generates Finance's monthly sheet from it (e.g. `JUNE 2026`), cell for cell: see
 `packages/shared/src/collection-report.ts` and "Import: the deposit collection report" in `docs/commission-rules.md`.
-Commission computation (below) is **hidden from the menu for now**: the report doesn't carry the channel/product/payee
-data it needs. Its code and tables are kept for when it's rebuilt on top of the report. That part computes
-commissions for Account Specialists and Sales Personnel and (later) produces statements and a payout register.
+Commission is computed by the **commission worksheet** (Finance's `Commission Computation` sheet) from that report plus
+Finance's commission master data: see "The commission worksheet" in `docs/commission-rules.md`. The older engine
+(`packages/engine`, compute runs, rates, statements; described below) is **hidden from the menu**: it predates the
+report and its code and tables are kept until statements and a payout register are rebuilt on top of the worksheet.
 Currency is PHP (₱), volumes are liters.
 
 Business rules: `docs/commission-rules.md`. Unanswered questions: `docs/open-questions.md`. **Never invent
@@ -73,6 +74,9 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 ## Conventions
 
 - Shared enums live in `packages/shared/src/enums.ts` **and** `apps/api/prisma/schema.prisma`. `apps/api/test/enum-sync.test.ts` fails if they drift.
+- The sidebar (`NAV` in `components/app/app-shell.tsx`) follows the commission workflow: 1 Set up (master data, people,
+  customers, pricelists, rules, TP & SC), 2 Every month (deposit report, commission worksheet), 3 Pay out (not built,
+  listed as "soon"), then Reference and Admin. Each item is tagged with its step number; put a new page in its stage.
 - Roles and permissions: `PERMISSIONS` in `packages/shared/src/roles.ts`, used by `@RequirePermission()` in the API and by `can()` in the web nav.
 - Sign-in accounts: the Admin dashboard and the Users page (both use `components/app/user-dialogs.tsx`) / `apps/api/src/users` (Admin only). Sales and RSR team accounts must be linked to a
   person in People, and an Admin can't remove Admin from, or disable, their own account (`users/rules.ts`).
@@ -81,11 +85,11 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - Calendar dates are `'YYYY-MM-DD'` strings in the engine and on the wire, and `@db.Date` in the DB. Don't do timezone math.
 - After changing `packages/shared` or `packages/engine`, rebuild (`pnpm build:packages`), or keep `pnpm dev` running (tsup watch). The API consumes `dist/`.
 - Long work (import validation, run computation) runs in pg-boss jobs (`apps/api/src/jobs`). The UI polls status.
-- Imports: SALES and COLLECTIONS (Imports page) and PRICELIST (Price Lists page: the ERIC6 "Price List Item" .xlsm
+- Imports: SALES and COLLECTIONS (Deposit report page, `/imports`) and PRICELIST (Price Lists page: the ERIC6 "Price List Item" .xlsm
   export, two header rows, ~46,000 rows). Both pages share the preview and history in `components/app/import-review.tsx`.
   Workbooks are streamed (`readWorkbookRows` in `imports/parse.ts`), falling back to ExcelJS's in-memory reader when a
   file can't be streamed. Price list rows go to `ErpPriceListItem` with ERIC6's 5 decimal places (`Decimal(18,5)`, the
-  one exception to 4 dp). They are reference data only: the SRP still comes from `Pricelist` (open questions #24–#30).
+  one exception to 4 dp). They are reference data only: the SRP still comes from `Pricelist` (open questions #24–#28, #43, #44).
   Re-imports (`planPriceListRows`): an item already saved with a new effective date is UPDATED and added as a new
   version (earlier versions are never overwritten); the same date with different values is UPDATED and replaces that
   row; identical rows are skipped; items not saved yet are NEW.
@@ -94,12 +98,28 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   refused if the saved price changed meanwhile, with before/after in `AuditLog`, which is also where the "Edited" mark
   comes from (`rates/erp-prices.ts`).
   Never commit a real ERIC6 export: they hold customer price lists and staff names.
+- Commission master data (menu "1 Set up"; "Master data" in `docs/commission-rules.md`): Finance's commission
+  workbook is uploaded on the Master data import page (`apps/api/src/master-data`, MASTER_DATA batches, its own upload
+  limit `MASTER_UPLOAD_MAX_MB`, default 100). Parsers are pure, in `packages/shared/src/master-data.ts`; staged rows go to
+  `MasterDataRow` until Finance commits. Customers are `CustomerAccount` + effective-dated `CustomerAccountVersion`
+  (old `Customer`/`Product`/`Pricelist`/`RateTable` stay for the hidden engine); the channel pricelist is
+  `ChannelPricelist` (an upload can be deleted: `DELETE /master-data/imports/:id` removes what its commit saved;
+  after the first upload the app is the master: Finance adds a pricelist version from a date, copied from another, and
+  adds / changes / removes its items in the app, `pricelistItemFromInput` in `master-data.ts`); the rules are versioned JSON in `CommissionRuleVersion` (`packages/shared/src/commission-rules.ts`,
+  seeded from Finance's Commission Reference); TPF and SC are `TpfAgreement` / `SpecialCommission`. Agent codes
+  (Finance's nicknames, "IH" = in-house) are matched to `Person` by code or alias; never commit Finance's workbook.
+- Commission worksheet (menu "2 Every month", `commission:read` / `commission:write`, Finance and Admin only: it shows
+  actual days): Finance's Commission Computation sheet, computed on read from a month of a deposit collection upload
+  and the master data. Pure math in `packages/shared/src/commission-worksheet.ts` (tests reproduce workbook rows);
+  API `apps/api/src/worksheet`. Finance's manual columns per line (TPF no., SC code, credit approval, discount flags, SRP
+  override, no price commission, less credit memo, exception resolved with a reason) are columns on `CollectionReportLine`.
+  Payees are agent codes (People records optional); "IH" is never paid.
 - When adding an engine rule: add tests first (including grace/edge cases), keep explanations agent-safe, and bump `ENGINE_VERSION`.
 
 ## Not built yet (stubs/placeholders)
 
-- Commission on top of the deposit collection report (Compute Runs, Rates, Exceptions, Statements, Ledgers are hidden;
-  the Customers and Products pages/APIs and the People page were removed — `/people` stays for linking sign-in accounts)
+- Locking / paying out the commission worksheet (it is computed when read; no runs, statements or payout register on
+  top of it yet). Compute Runs, Rates, Exceptions, Statements and Ledgers (the old engine) stay hidden.
 
 - SP_MONTHLY components (SASI, AMSI, NOVI, Chemical, RSR)
 - Statements and payout register

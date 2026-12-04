@@ -4,7 +4,10 @@
  * real OR/CR dates). Every row exercises one of the report rules; samples/README.md lists the expected
  * OCTOBER 2026 report. The smoke test (scripts/smoke.ts) checks the API against it.
  *
- * Also generates /samples/pricelist-template.{xlsx,csv}: the ERIC6 "Price List Item" export layout for the
+ * Also generates /samples/COMMISSION MASTER DATA (SAMPLE).xlsx (scripts/master-sample.ts): a made-up commission
+ * workbook for the Master data import.
+ *
+ * And /samples/pricelist-template.{xlsx,csv}: the ERIC6 "Price List Item" export layout for the
  * Price Lists page (row 1 = ERIC6 field IDs, row 2 = labels, data from row 3).
  *
  *   pnpm samples
@@ -12,6 +15,7 @@
 import ExcelJS from 'exceljs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { MASTER_SAMPLE_NAME, masterSampleWorkbook } from './master-sample';
 
 const OUT = resolve(__dirname, '../../../samples');
 export const SAMPLE_NAME = 'DEPOSIT COLLECTION FOR OCTOBER 2026 (SAMPLE)';
@@ -28,7 +32,7 @@ const ROWS: Cell[][] = [
   // Part-paid in September, finished in October → only the October payment, in October's report.
   ['BETA INDUSTRIAL CORP.', 'OPC000009002', '8/20/2026', 'FR0146-O', 'LUBERITE RPO 150 D200', 2, 0, '40400.00', d('2026-09-30'), 'CR0000020000', 'In House/ In House/ M. Reyes', 'DRO BETA INDUSTRIAL'],
   ['BETA INDUSTRIAL CORP.', 'OPC000009002', '8/20/2026', 'FR0146-O', 'LUBERITE RPO 150 D200', 2, 0, '40400.00', d('2026-10-12'), 'CR0000020002', 'In House/ In House/ M. Reyes', 'DRO BETA INDUSTRIAL'],
-  // All-digit item code → number 2350. Has a credit memo → flagged for Finance; the CM row itself is dropped.
+  // All-digit item code → number 2350. Its credit memo (CM row) is kept apart, on the Credit memos tab, not in the sheet.
   ['GAMMA TRADING', 'DC0000009003', '9/28/2026', '000000002350', 'PLATINUM RADIATOR COOLANT (P) 12X1.1L', 10, 0, '10750.00', d('2026-10-20'), 'AR0000020003', 'Pedro Santos/ Juan Dela Cruz/ M. Reyes', 'DRO PLATINUM DISTRIBUTOR'],
   ['GAMMA TRADING', 'DC0000009003', '9/28/2026', '000000002350', 'PLATINUM RADIATOR COOLANT (P) 12X1.1L', 10, 0, '10750.00', d('2026-10-15'), 'CM0000020001', 'Pedro Santos/ Juan Dela Cruz/ M. Reyes', 'DRO PLATINUM DISTRIBUTOR'],
   // Paid in October, but finished in November → November's report, not October's.
@@ -109,6 +113,7 @@ async function main() {
   writeCsv(`${SAMPLE_NAME}.csv`);
   await writePriceListXlsx('pricelist-template.xlsx');
   writePriceListCsv('pricelist-template.csv');
+  writeFileSync(join(OUT, `${MASTER_SAMPLE_NAME}.xlsx`), await masterSampleWorkbook());
   console.log(`Samples written to ${OUT}`);
 }
 

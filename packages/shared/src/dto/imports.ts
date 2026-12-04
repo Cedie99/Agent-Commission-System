@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CreditMemoRef, ReportAgent, ReportCells, ReportSelectionStats } from '../collection-report';
+import type { ReportAgent, ReportCells, ReportSelectionStats } from '../collection-report';
 import { IMPORT_TYPES, type ImportType } from '../enums';
 import { D, isDecimalString, type Decimal } from '../money';
 import { cellToIsoDate, zYearMonth } from '../zod';
@@ -38,11 +38,12 @@ export const PRICELIST_FIELDS: ImportFieldDef[] = [
   { field: 'remarks', label: 'Remarks', required: false, kind: 'string' },
 ];
 
-/** Mapped fields per import type. COLLECTIONS has a fixed format (no mapping); SALES is retired. */
+/** Mapped fields per import type. COLLECTIONS and MASTER_DATA have fixed formats (no mapping); SALES is retired. */
 export const FIELDS_BY_TYPE: Record<ImportType, ImportFieldDef[]> = {
   SALES: [],
   COLLECTIONS: [],
   PRICELIST: PRICELIST_FIELDS,
+  MASTER_DATA: [],
 };
 
 /** Decimal places kept for ERIC6 price list prices and discounts (ERIC6 shows 5, e.g. 12.34567). */
@@ -240,7 +241,6 @@ export const ReportQuery = z.object({ month: zYearMonth.optional() });
 export interface ReportRowView extends ReportCells {
   id: string;
   sourceRowNo: number;
-  creditMemos: CreditMemoRef[];
   excluded: boolean;
   note: string | null;
   /** Quantity / Amount as exported, before Finance's adjustments. */
@@ -250,6 +250,30 @@ export interface ReportRowView extends ReportCells {
   adjustedAt: string | null;
 }
 
+/** One credit memo (deduction) as the API returns it: the CM row as exported, never part of the sheet. */
+export interface CreditMemoView {
+  id: string;
+  sourceRowNo: number;
+  invoiceDate: string;
+  invoiceNo: string;
+  customerName: string;
+  itemNumber: string;
+  itemDescription: string;
+  /** Decimal strings, as exported (positive). */
+  quantity: string;
+  packaging: string;
+  volume: string;
+  amount: string;
+  /** 'YYYY-MM-DD': the row's OR/CR Date. */
+  cmDate: string;
+  /** The row's OR No. (starts with "CM"). */
+  cmNo: string;
+  as: string;
+  ss: string;
+  sm: string;
+  priceList: string;
+}
+
 export interface ReportView {
   batchId: string;
   fileName: string;
@@ -257,11 +281,15 @@ export interface ReportView {
   month: string | null;
   /** Finance's sheet name for the month, e.g. 'JUNE 2026'. */
   sheetName: string;
-  months: { month: string; rows: number }[];
+  /** Every month with sheet rows or credit memos. */
+  months: { month: string; rows: number; creditMemos: number }[];
   rows: ReportRowView[];
   /** The AGENT / TYPE side list (columns R–S of the sheet). */
   agents: ReportAgent[];
-  totals: { rows: number; quantity: string; volume: string; amount: string; official: string; creditMemoRows: number; adjustedRows: number; excludedRows: number };
+  totals: { rows: number; quantity: string; volume: string; amount: string; official: string; adjustedRows: number; excludedRows: number };
+  /** The month's credit memos (by CM date), kept apart from the sheet. */
+  creditMemos: CreditMemoView[];
+  creditMemoTotals: { rows: number; quantity: string; volume: string; amount: string };
 }
 
 const optDecimal = z

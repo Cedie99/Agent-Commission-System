@@ -77,7 +77,7 @@ function ImportPriceList() {
                 the preview shows old → new) or <b className="text-foreground">Already imported</b> (no change, skipped).
               </li>
               <li>An updated price is added from its effective date. Earlier prices are kept, so older invoices keep the price they had.</li>
-              <li>These prices are for reference only: commissions still use the SRP in Rates &amp; Pricelists.</li>
+              <li>These prices are for reference only: commissions use the SRP in Channel pricelists.</li>
             </ul>
           </div>
           <div className="flex flex-col gap-3">

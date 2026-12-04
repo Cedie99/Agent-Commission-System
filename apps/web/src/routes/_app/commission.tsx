@@ -1,0 +1,722 @@
+import { createFileRoute, Link } from '@tanstack/react-router';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { ColumnDef } from '@tanstack/react-table';
+import { AlertTriangle, Coins, Search, Users } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  COMMISSION_CODE_LABELS,
+  COMMISSION_COMPONENT_LABELS,
+  COMMISSION_COMPONENTS,
+  ROLE_COMPONENTS,
+  type CommissionComponent,
+  type ComponentAmounts,
+  D,
+  COMMISSION_TERM_LABELS,
+  DISCOUNT_KEYS,
+  WORKSHEET_EXCEPTIONS,
+  formatDecimal,
+  salesStructureLabel,
+  type DiscountKey,
+  type SetWorksheetInputsDto,
+  type WorksheetLine,
+  type WorksheetPayeeTotal,
+  type WorksheetView,
+} from '@ocs/shared';
+import { Peso, Qty } from '@/components/app/format';
+import { AgentCode, Pills, Tabs } from '@/components/app/master-data-ui';
+import { StatTile } from '@/components/app/stat-tile';
+import { Button } from '@/components/ui/button';
+import { DataTable, Pager } from '@/components/ui/data-table';
+import { Sheet } from '@/components/ui/dialog';
+import { Alert, Badge, Input, PageHeader, Select } from '@/components/ui/primitives';
+import { api } from '@/lib/api';
+import { can } from '@/lib/auth';
+import { fmtDate, fmtDateTime, monthLabel, plural } from '@/lib/utils';
+
+export const Route = createFileRoute('/_app/commission')({ component: WorksheetPage });
+
+const PAGE = 200;
+type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual' | 'cm';
+const hasCm = (l: WorksheetLine) => (l.creditMemos?.length ?? 0) > 0;
+const DISCOUNT_LABELS: Record<DiscountKey, string> = { DR_ONLY: 'DR ONLY (6%)', PREPAID: 'PREPAID (3%)', MOQ: 'MOQ (1.5%)', FCL: 'FCL (1.5%)', REGULAR_FCL: 'REGULAR FCL (3%)' };
+const ROLE_LABELS = { AS: 'Account Specialist', SS: 'Sales Specialist', SM: 'Sales Manager', TP: 'Third party (TP)', SC: 'Special commission' } as const;
+
+function WorksheetPage() {
+  const canWrite = can('commission:write');
+  const [batchId, setBatchId] = useState<string | undefined>();
+  const [month, setMonth] = useState<string | undefined>();
+  const [tab, setTab] = useState<'agents' | 'lines'>('agents');
+  const params = new URLSearchParams();
+  if (batchId) params.set('batchId', batchId);
+  if (month) params.set('month', month);
+  const ws = useQuery({
+    queryKey: ['commission-worksheet', batchId ?? null, month ?? null],
+    queryFn: () => api<WorksheetView>(`/commission-worksheet${params.size ? `?${params}` : ''}`),
+    placeholderData: keepPreviousData,
+  });
+  const v = ws.data;
+
+  return (
+    <>
+      <PageHeader
+        title="Commission worksheet"
+        description={
+          <>
+            Finance's Commission Computation sheet, computed from the deposit collection report and the{' '}
+            <Link to="/master-data" className="underline">
+              commission master data
+            </Link>
+            . Each line uses the customer, pricelist and rules in force on its invoice date. Commission is totalled by agent code.
+          </>
+        }
+        actions={
+          v && v.uploads.length > 0 ? (
+            <>
+              <Select
+                value={v.batch?.id ?? ''}
+                onChange={(e) => {
+                  setBatchId(e.target.value);
+                  setMonth(undefined);
+                }}
+                className="w-80"
+                aria-label="Deposit collection upload"
+              >
+                {v.uploads.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.fileName} · {fmtDateTime(u.createdAt)}
+                  </option>
+                ))}
+              </Select>
+              <Select value={v.month ?? ''} onChange={(e) => setMonth(e.target.value)} className="w-44" aria-label="Month">
+                {v.months.map((m) => (
+                  <option key={m.month} value={m.month}>
+                    {monthLabel(m.month)} · {m.lines.toLocaleString()}
+                  </option>
+                ))}
+              </Select>
+            </>
+          ) : null
+        }
+      />
+      {ws.error && <Alert>{ws.error.message}</Alert>}
+      {v && !v.batch && (
+        <Alert tone="info">
+          No deposit collection report yet. Upload ERIC6's report on the{' '}
+          <Link to="/imports" className="underline">
+            Imports
+          </Link>{' '}
+          page.
+        </Alert>
+      )}
+      {v?.batch && (
+        <>
+          {(v.setup.customers === 0 || v.setup.pricelists === 0) && (
+            <Alert tone="warning" className="mb-3">
+              {v.setup.customers === 0 ? 'No customers yet. ' : ''}
+              {v.setup.pricelists === 0 ? 'No channel pricelist yet. ' : ''}
+              Import them from Finance's commission workbook on the{' '}
+              <Link to="/master-data" className="underline">
+                Master data import
+              </Link>{' '}
+              page; until then every line is on hold.
+            </Alert>
+          )}
+          <div className="mb-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+            <StatTile label="Total commission" value={<Peso value={v.summary.total} />} sub={`${monthLabel(v.month ?? '')} · ${plural(v.summary.lines, 'line')}`} icon={Coins} />
+            <StatTile label="Account Specialists" value={<Peso value={v.summary.byRole.AS} />} sub={<Breakdown parts={roleTotals(v, 'AS')} />} />
+            <StatTile label="Sales Specialists" value={<Peso value={v.summary.byRole.SS} />} sub={<Breakdown parts={roleTotals(v, 'SS')} />} />
+            <StatTile label="Sales Managers" value={<Peso value={v.summary.byRole.SM} />} sub={<Breakdown parts={roleTotals(v, 'SM')} />} />
+            <StatTile label="TP and SC" value={<Peso value={D(v.summary.byRole.TP).plus(D(v.summary.byRole.SC)).toFixed(2)} />} sub={`TP ${formatDecimal(v.summary.byRole.TP, 2)} · SC ${formatDecimal(v.summary.byRole.SC, 2)}`} icon={Users} />
+            <StatTile
+              label="On hold"
+              value={v.summary.exceptionLines.toLocaleString()}
+              sub={v.summary.resolvedLines ? `Paying nothing until fixed · ${v.summary.resolvedLines} resolved` : 'Lines paying nothing until fixed'}
+              icon={AlertTriangle}
+              status={v.summary.exceptionLines ? { tone: 'warning', label: 'Fix data' } : { tone: 'good', label: 'None' }}
+            />
+          </div>
+          {v.summary.exceptions.length > 0 && (
+            <Alert tone="warning" className="mb-3">
+              <div className="mb-1 font-medium">On hold, never guessed. Fix the data and the worksheet updates:</div>
+              <ul className="list-disc pl-5">
+                {v.summary.exceptions.map((e) => (
+                  <li key={e.code}>
+                    {WORKSHEET_EXCEPTIONS[e.code]}: {plural(e.lines, 'line')}
+                    {e.code === 'CUSTOMER_NOT_IN_LIST' || e.code === 'CUSTOMER_INCOMPLETE' ? (
+                      <>
+                        {' '}
+                        (
+                        <Link to="/customers" className="underline">
+                          Customers
+                        </Link>
+                        )
+                      </>
+                    ) : e.code === 'MISSING_PRICELIST_PRICE' ? (
+                      <>
+                        {' '}
+                        (
+                        <Link to="/pricelists" className="underline">
+                          Channel pricelists
+                        </Link>
+                        )
+                      </>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </Alert>
+          )}
+          <Tabs
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              ['agents', `By agent (${v.summary.payees.length})`],
+              ['lines', `Lines (${v.summary.lines.toLocaleString()})`],
+            ]}
+          />
+          {tab === 'agents' ? <AgentsTable view={v} /> : <LinesTable view={v} canWrite={canWrite} />}
+        </>
+      )}
+    </>
+  );
+}
+
+/** Lines with any of Finance's manual columns set. */
+const hasManual = (l: WorksheetLine) => !!l.tpfNo || !!l.scCode || (!!l.overrides && (l.overrides.creditApproved != null || Object.keys(l.overrides.discounts ?? {}).length > 0 || !!l.overrides.srpPerLiter || !!l.overrides.noPriceCommission || !!l.overrides.cmDeduction));
+
+function useSaveInputs(onSaved?: () => void) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (dto: SetWorksheetInputsDto) => api<{ updated: number }>('/commission-worksheet/lines', { method: 'PATCH', json: dto }),
+    onSuccess: () => {
+      onSaved?.();
+      void qc.invalidateQueries({ queryKey: ['commission-worksheet'] });
+    },
+  });
+}
+
+/** A role's month total by commission type (from the per-agent totals). */
+function roleTotals(v: WorksheetView, role: WorksheetPayeeTotal['role']): ComponentAmounts {
+  const out: Partial<Record<CommissionComponent, ReturnType<typeof D>>> = {};
+  for (const p of v.summary.payees) {
+    if (p.role !== role) continue;
+    for (const [c, amt] of Object.entries(p.components) as [CommissionComponent, string][]) out[c] = (out[c] ?? D('0')).plus(D(amt));
+  }
+  return Object.fromEntries(ROLE_COMPONENTS[role].map((c) => [c, (out[c] ?? D('0')).toFixed(2)])) as ComponentAmounts;
+}
+
+const SHORT: Record<CommissionComponent, string> = { VOLUME: 'Volume', PRICE: 'Price', LESS_TP: 'Less TP', FLOOR: 'Floor', SASI: 'SASI', AMSI: 'AMSI', TP: 'TP', SC: 'SC' };
+
+/** "Volume ₱1,234.00 · Price ₱567.00 …", skipping types that are zero (except the first). */
+function Breakdown({ parts }: { parts: ComponentAmounts }) {
+  const entries = (Object.entries(parts) as [CommissionComponent, string][]).filter(([, a], i) => i === 0 || !D(a).isZero());
+  return (
+    <span className="flex flex-wrap gap-x-2">
+      {entries.map(([c, a]) => (
+        <span key={c} className="whitespace-nowrap" title={COMMISSION_COMPONENT_LABELS[c]}>
+          {SHORT[c]} <Peso value={a} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** One column per commission type, for the types the given roles can be paid. */
+function componentColumns<T>(roles: readonly WorksheetPayeeTotal['role'][], get: (row: T) => ComponentAmounts): ColumnDef<T>[] {
+  const comps = COMMISSION_COMPONENTS.filter((c) => roles.some((r) => ROLE_COMPONENTS[r].includes(c)));
+  return comps.map((c) => ({
+    header: SHORT[c],
+    id: `c-${c}`,
+    meta: { numeric: true },
+    sortingFn: (a, b) => D(get(a.original)[c] ?? '0').comparedTo(D(get(b.original)[c] ?? '0')),
+    cell: ({ row }) => {
+      const amt = get(row.original)[c];
+      return amt && !D(amt).isZero() ? <Peso value={amt} /> : <span className="text-muted-foreground">—</span>;
+    },
+  }));
+}
+
+function AgentsTable({ view }: { view: WorksheetView }) {
+  const [q, setQ] = useState('');
+  const [role, setRole] = useState<'all' | WorksheetPayeeTotal['role']>('all');
+  const [open, setOpen] = useState<WorksheetPayeeTotal | null>(null);
+  const rows = view.summary.payees.filter((p) => (role === 'all' || p.role === role) && (!q || p.code.includes(q.trim().toUpperCase())));
+  const cols: ColumnDef<WorksheetPayeeTotal>[] = [
+    { header: 'Agent code', accessorKey: 'code', cell: ({ row }) => <AgentCode code={row.original.code} /> },
+    { header: 'Paid as', accessorKey: 'role', cell: ({ row }) => `${row.original.role} · ${ROLE_LABELS[row.original.role]}` },
+    { header: 'Lines', accessorKey: 'lines', meta: { numeric: true } },
+    ...componentColumns<WorksheetPayeeTotal>(role === 'all' ? ['AS', 'SS', 'SM', 'TP', 'SC'] : [role], (p) => p.components),
+    { header: 'Total', accessorKey: 'amount', meta: { numeric: true }, sortingFn: (a, b) => D(a.original.amount).comparedTo(D(b.original.amount)), cell: ({ row }) => <Peso value={row.original.amount} className="font-semibold" /> },
+  ];
+  return (
+    <>
+      <div className="mb-2 flex flex-wrap items-center gap-3">
+        <div className="relative w-64">
+          <Search className="absolute left-2 top-2 size-3.5 text-muted-foreground" />
+          <Input className="pl-7" placeholder="Agent code" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <Pills
+          value={role}
+          onChange={setRole}
+          options={[
+            ['all', 'All'],
+            ['AS', 'AS'],
+            ['SS', 'SS'],
+            ['SM', 'SM'],
+            ['TP', 'TP'],
+            ['SC', 'SC'],
+          ]}
+        />
+        <span className="ml-auto text-xs text-muted-foreground">Click an agent to see the lines behind the amount.</span>
+      </div>
+      <DataTable columns={cols} data={rows} onRowClick={setOpen} empty="Nobody is paid this month." />
+      {open && <AgentLines payee={open} view={view} onClose={() => setOpen(null)} />}
+    </>
+  );
+}
+
+/** The lines behind one agent's total; click a line for how it was computed. */
+function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view: WorksheetView; onClose: () => void }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const lines = view.lines.flatMap((l) => {
+    const p = l.payouts.find((x) => x.role === payee.role && x.code === payee.code);
+    return p ? [{ line: l, amount: p.amount, components: p.components }] : [];
+  });
+  type Row = (typeof lines)[number];
+  const cols: ColumnDef<Row>[] = [
+    { header: 'Collected', id: 'c', cell: ({ row }) => fmtDate(row.original.line.collectionDate) },
+    { header: 'Invoice', id: 'i', cell: ({ row }) => row.original.line.invoiceNo },
+    { header: 'Customer', id: 'cu', meta: { className: 'max-w-[200px] truncate' }, cell: ({ row }) => row.original.line.customerName },
+    { header: 'Item', id: 'it', cell: ({ row }) => row.original.line.itemNumber },
+    { header: 'Liters', id: 'l', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.line.liters} /> },
+    { header: 'Term', id: 't', cell: ({ row }) => COMMISSION_TERM_LABELS[row.original.line.term] },
+    ...componentColumns<Row>([payee.role], (r) => r.components),
+    { header: 'Total', id: 'a', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.amount} className="font-semibold" /> },
+  ];
+  const open = view.lines.find((l) => l.id === openId) ?? null;
+  return (
+    <Sheet open onOpenChange={(o) => !o && onClose()} title={`${payee.code} · ${ROLE_LABELS[payee.role]}`} description={`${plural(lines.length, 'line')} · ${monthLabel(view.month ?? '')}`} width="max-w-4xl">
+      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
+        <span>
+          Total: <Peso value={payee.amount} className="font-semibold" />
+        </span>
+        <span className="text-muted-foreground">
+          <Breakdown parts={Object.fromEntries(ROLE_COMPONENTS[payee.role].map((c) => [c, payee.components[c] ?? '0.00'])) as ComponentAmounts} />
+        </span>
+      </div>
+      <DataTable columns={cols} data={lines} onRowClick={(r) => setOpenId(r.line.id)} maxHeight="calc(100vh - 200px)" />
+      {open && <LineDetail line={open} view={view} onClose={() => setOpenId(null)} />}
+    </Sheet>
+  );
+}
+
+function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean }) {
+  const [q, setQ] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [openId, setOpenId] = useState<string | null>(null);
+
+  const rows = useMemo(() => {
+    const k = q.trim().toUpperCase();
+    return view.lines.filter((l) => {
+      if (filter === 'held' && !(l.exceptions.length && !l.resolution)) return false;
+      if (filter === 'resolved' && !(l.exceptions.length && l.resolution)) return false;
+      if (filter === 'paying' && !l.payouts.length) return false;
+      if (filter === 'manual' && !hasManual(l)) return false;
+      if (filter === 'cm' && !hasCm(l)) return false;
+      if (!k) return true;
+      return [l.customerName, l.invoiceNo, l.itemNumber, l.itemDescription, l.asCode, l.ssCode, l.smCode, l.tpfNo, l.scCode].some((s) => s?.toUpperCase().includes(k));
+    });
+  }, [view.lines, q, filter]);
+  const shown = rows.slice((page - 1) * PAGE, page * PAGE);
+  const ids = [...selected];
+  const toggle = (id: string) => setSelected((s) => (s.has(id) ? (s.delete(id), new Set(s)) : new Set(s).add(id)));
+  const allShown = shown.length > 0 && shown.every((l) => selected.has(l.id));
+  const allRows = rows.length > 0 && rows.every((l) => selected.has(l.id));
+
+  const cols: ColumnDef<WorksheetLine>[] = [
+    ...(canWrite
+      ? [
+          {
+            id: 'pick',
+            enableSorting: false,
+            header: () => (
+              <input
+                type="checkbox"
+                aria-label="Select the lines on this page"
+                checked={allShown}
+                onChange={() => setSelected((s) => (allShown ? new Set([...s].filter((id) => !shown.some((l) => l.id === id))) : new Set([...s, ...shown.map((l) => l.id)])))}
+              />
+            ),
+            cell: ({ row }) => <input type="checkbox" aria-label="Select line" checked={selected.has(row.original.id)} onClick={(e) => e.stopPropagation()} onChange={() => toggle(row.original.id)} />,
+          } satisfies ColumnDef<WorksheetLine>,
+        ]
+      : []),
+    { header: 'Collected', accessorKey: 'collectionDate', cell: ({ row }) => fmtDate(row.original.collectionDate) },
+    { header: 'Invoice', accessorKey: 'invoiceNo' },
+    { header: 'Customer', accessorKey: 'customerName', meta: { className: 'max-w-[220px] truncate' } },
+    { header: 'Item', accessorKey: 'itemNumber' },
+    { header: 'Liters', accessorKey: 'liters', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.liters} /> },
+    { header: 'Amount', accessorKey: 'amount', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.amount} /> },
+    { header: 'Days', accessorKey: 'actualDays', meta: { numeric: true } },
+    { header: 'Term', accessorKey: 'term', cell: ({ row }) => COMMISSION_TERM_LABELS[row.original.term] },
+    { header: 'Ch', accessorKey: 'channel', cell: ({ row }) => row.original.channel ?? '—' },
+    { header: 'Structure', accessorKey: 'structure', cell: ({ row }) => (row.original.commissionType === 'SPECIAL' ? 'SPECIAL' : row.original.structure ? salesStructureLabel(row.original.structure) : '—') },
+    { header: 'Pricing', accessorKey: 'pricing', cell: ({ row }) => (row.original.pricing === null ? '—' : row.original.pricing === 'STANDARD' ? 'Std' : <span className="text-muted-foreground">Non-std</span>) },
+    { header: 'AS', id: 'as', cell: ({ row }) => <Payee code={row.original.asCode} amount={row.original.as.payout} /> },
+    { header: 'SS', id: 'ss', cell: ({ row }) => <Payee code={row.original.ssCode} amount={row.original.ss.payout} /> },
+    { header: 'SM', id: 'sm', cell: ({ row }) => <Payee code={row.original.smCode} amount={row.original.sm.payout} /> },
+    { header: 'TPF', accessorKey: 'tpfNo', cell: ({ row }) => (row.original.tpfNo ? <Payee code={row.original.tpfNo} amount={row.original.tp.payout} /> : '') },
+    { header: 'SC', accessorKey: 'scCode', cell: ({ row }) => (row.original.scCode ? <Payee code={row.original.scCode} amount={row.original.sc.payout} /> : '') },
+    { header: 'Total', accessorKey: 'total', meta: { numeric: true }, sortingFn: (a, b) => D(a.original.total).comparedTo(D(b.original.total)), cell: ({ row }) => <Peso value={row.original.total} className="font-medium" /> },
+    {
+      header: '',
+      id: 'flags',
+      cell: ({ row }) => (
+        <span className="flex gap-1">
+          {row.original.exceptions.length > 0 &&
+            (row.original.resolution ? (
+              <Badge tone="outline" title={`Resolved: ${row.original.resolution.reason}`}>
+                resolved
+              </Badge>
+            ) : (
+              <Badge tone="warning" title={row.original.exceptions.map((e) => e.message).join('\n')}>
+                on hold
+              </Badge>
+            ))}
+          {hasCm(row.original) && (
+            <Badge tone={row.original.cmDeduction ? 'primary' : 'warning'} title={`Credit memo ${row.original.creditMemos!.map((m) => m.cmNo).join(', ')}${row.original.cmDeduction ? `: ₱${row.original.cmDeduction} deducted` : ': no deduction entered'}`}>
+              CM
+            </Badge>
+          )}
+          {hasManual(row.original) && (
+            <Badge tone="primary" title="Finance set a manual column on this line">
+              manual
+            </Badge>
+          )}
+        </span>
+      ),
+    },
+  ];
+
+  return (
+    <>
+      <div className="mb-2 flex flex-wrap items-center gap-3">
+        <div className="relative w-72">
+          <Search className="absolute left-2 top-2 size-3.5 text-muted-foreground" />
+          <Input
+            className="pl-7"
+            placeholder="Customer, invoice, item, agent, TPF, SC"
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setPage(1);
+            }}
+          />
+        </div>
+        <Pills
+          value={filter}
+          onChange={(f) => {
+            setFilter(f);
+            setPage(1);
+          }}
+          options={[
+            ['all', 'All'],
+            ['paying', 'Paying'],
+            ['held', `On hold (${view.summary.exceptionLines})`],
+            ['resolved', `Resolved (${view.summary.resolvedLines})`],
+            ['manual', 'Manual'],
+            ['cm', `With credit memo (${view.lines.filter(hasCm).length})`],
+          ]}
+        />
+        <span className="ml-auto text-xs text-muted-foreground">
+          {plural(rows.length, 'line')}
+          {canWrite && rows.length > shown.length && !allRows && (
+            <button className="ml-2 underline" onClick={() => setSelected(new Set(rows.map((l) => l.id)))}>
+              select all {rows.length.toLocaleString()}
+            </button>
+          )}
+        </span>
+      </div>
+      {canWrite && selected.size > 0 && (
+        <div className="mb-2 rounded-md border border-primary/30 bg-accent px-3 py-2 text-[13px]">
+          <div className="mb-2 flex items-center gap-2">
+            <span className="font-medium text-primary">{plural(selected.size, 'line')} selected</span>
+            <span className="text-xs text-muted-foreground">Each change applies to all of them.</span>
+            <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setSelected(new Set())}>
+              Unselect
+            </Button>
+          </div>
+          <InputsEditor lineIds={ids} view={view} onSaved={() => setSelected(new Set())} />
+        </div>
+      )}
+      <DataTable columns={cols} data={shown} onRowClick={(l) => setOpenId(l.id)} rowClassName={(l) => (l.exceptions.length && !l.resolution ? 'bg-amber-50/40' : undefined)} empty="No lines." />
+      <Pager page={page} pageSize={PAGE} total={rows.length} onPage={setPage} />
+      {openId && view.lines.some((l) => l.id === openId) && <LineDetail line={view.lines.find((l) => l.id === openId)!} view={view} canWrite={canWrite} onClose={() => setOpenId(null)} />}
+    </>
+  );
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="w-36 shrink-0 text-xs text-muted-foreground">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+type Tri = '' | 'auto' | 'yes' | 'no';
+const triValue = (t: Tri) => (t === 'auto' ? null : t === 'yes');
+
+/**
+ * Finance's manual columns (step 7) and resolving an exception (step 8), for one line or many. Each row applies one
+ * change on its own; everything else on the lines stays as it is.
+ */
+function InputsEditor({ lineIds, view, line, onSaved }: { lineIds: string[]; view: WorksheetView; line?: WorksheetLine; onSaved?: () => void }) {
+  const save = useSaveInputs(onSaved);
+  const [tpfNo, setTpfNo] = useState(line?.tpfNo ?? '');
+  const [scCode, setScCode] = useState(line?.scCode ?? '');
+  const [credit, setCredit] = useState<Tri>('');
+  const [discount, setDiscount] = useState<DiscountKey>('DR_ONLY');
+  const [discountTo, setDiscountTo] = useState<Tri>('');
+  const [srp, setSrp] = useState(line?.overrides?.srpPerLiter ?? '');
+  const [cm, setCm] = useState(line?.overrides?.cmDeduction ?? '');
+  const [reason, setReason] = useState(line?.resolution?.reason ?? '');
+  const go = (dto: Omit<SetWorksheetInputsDto, 'lineIds'>) => save.mutate({ lineIds, ...dto } as SetWorksheetInputsDto);
+  const busy = save.isPending;
+  const held = line ? line.exceptions.length > 0 : true;
+  return (
+    <div className="space-y-1.5">
+      <Row label="TPF no.">
+        <Select value={tpfNo} onChange={(e) => setTpfNo(e.target.value)} className="w-80" aria-label="TPF no.">
+          <option value="">Choose…</option>
+          {view.options.tpfs.map((t) => (
+            <option key={t.tpfNo} value={t.tpfNo}>
+              {t.tpfNo} · {t.tpCode} · ₱{t.amountPerLiter ?? '?'}/L{t.customerName ? ` · ${t.customerName}` : t.invoiceNo ? ` · ${t.invoiceNo}` : ''}
+            </option>
+          ))}
+        </Select>
+        <Button size="sm" disabled={!tpfNo || busy} onClick={() => go({ tpfNo })}>
+          Set
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ tpfNo: null })}>
+          Clear
+        </Button>
+      </Row>
+      <Row label="SC code">
+        <Select value={scCode} onChange={(e) => setScCode(e.target.value)} className="w-80" aria-label="SC code">
+          <option value="">Choose…</option>
+          {view.options.scs.map((s) => (
+            <option key={s.scCode} value={s.scCode}>
+              {s.scCode} · {s.personCode} · ₱{s.amountPerLiter ?? '?'}/L{s.description ? ` · ${s.description}` : ''}
+            </option>
+          ))}
+        </Select>
+        <Button size="sm" disabled={!scCode || busy} onClick={() => go({ scCode })}>
+          Set
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ scCode: null })}>
+          Clear
+        </Button>
+      </Row>
+      <Row label="Credit approval">
+        <Select value={credit} onChange={(e) => setCredit(e.target.value as Tri)} className="w-48" aria-label="Credit approval">
+          <option value="">Choose…</option>
+          <option value="auto">Automatic (YES)</option>
+          <option value="yes">YES</option>
+          <option value="no">NO (term Non-Standard)</option>
+        </Select>
+        <Button size="sm" disabled={!credit || busy} onClick={() => go({ creditApproved: triValue(credit) })}>
+          Set
+        </Button>
+      </Row>
+      <Row label="Discount">
+        <Select value={discount} onChange={(e) => setDiscount(e.target.value as DiscountKey)} className="w-48" aria-label="Discount">
+          {DISCOUNT_KEYS.map((k) => (
+            <option key={k} value={k}>
+              {DISCOUNT_LABELS[k]}
+            </option>
+          ))}
+        </Select>
+        <Select value={discountTo} onChange={(e) => setDiscountTo(e.target.value as Tri)} className="w-36" aria-label="Discount value">
+          <option value="">Choose…</option>
+          <option value="auto">Automatic</option>
+          <option value="yes">YES</option>
+          <option value="no">NO</option>
+        </Select>
+        <Button size="sm" disabled={!discountTo || busy} onClick={() => go({ discounts: { [discount]: triValue(discountTo) } })}>
+          Set
+        </Button>
+      </Row>
+      <Row label="SRP / liter (MEMO)">
+        <Input value={srp} onChange={(e) => setSrp(e.target.value)} placeholder="e.g. 110" className="w-28" inputMode="decimal" aria-label="SRP per liter" />
+        <Button size="sm" disabled={!srp.trim() || busy} onClick={() => go({ srpPerLiter: srp.trim() })}>
+          Set
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ srpPerLiter: null })}>
+          Use the pricelist
+        </Button>
+      </Row>
+      <Row label="Less credit memo (₱)">
+        <Input value={cm} onChange={(e) => setCm(e.target.value)} placeholder="e.g. 1000" className="w-28" inputMode="decimal" aria-label="Credit memo deduction" />
+        <Button size="sm" disabled={!cm.trim() || busy} onClick={() => go({ cmDeduction: cm.trim() })}>
+          Deduct
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ cmDeduction: null })}>
+          Remove
+        </Button>
+      </Row>
+      <Row label="Price commission">
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ noPriceCommission: true })}>
+          None on {lineIds.length === 1 ? 'this line' : 'these lines'}
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ noPriceCommission: null })}>
+          As computed
+        </Button>
+      </Row>
+      {held && (
+        <Row label="Resolve exception">
+          <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (the line still pays nothing)" className="w-80" aria-label="Reason" />
+          <Button size="sm" disabled={reason.trim().length < 3 || busy} onClick={() => go({ resolveReason: reason.trim() })}>
+            Resolve
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ resolveReason: null })}>
+            Un-resolve
+          </Button>
+        </Row>
+      )}
+      {save.error && <Alert>{save.error.message}</Alert>}
+    </div>
+  );
+}
+
+function Payee({ code, amount }: { code: string | null; amount: string }) {
+  const paid = D(amount).gt(0);
+  return (
+    <span className="flex flex-col leading-tight">
+      <AgentCode code={code ?? ''} />
+      {paid && <Peso value={amount} className="text-[11px]" />}
+    </span>
+  );
+}
+
+/** One line's full trace, column by column as Finance's sheet computes it; Finance can set its manual columns here. */
+function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine; view: WorksheetView; canWrite?: boolean; onClose: () => void }) {
+  const yes = (b: boolean) => (b ? 'YES' : 'NO');
+  const ov = l.overrides ?? {};
+  const manual = (set: boolean) => (set ? <Badge tone="primary" className="ml-1">manual</Badge> : null);
+  const rows: [string, React.ReactNode][][] = [
+    [
+      ['Invoice', `${l.invoiceNo} · ${fmtDate(l.invoiceDate)}`],
+      ['Collected', `${l.orNo} · ${fmtDate(l.collectionDate)}`],
+      ['Customer', l.customerName],
+      ['Item', `${l.itemNumber} · ${l.itemDescription}`],
+      ['Liters', <Qty key="l" value={l.liters} suffix="L" />],
+      ['Amount', <Peso key="a" value={l.amount} />],
+      ...(hasCm(l) ? [['Credit memos', <span key="cms">{l.creditMemos!.map((m) => `${m.cmNo} · ${fmtDate(m.cmDate)}`).join(', ')}</span>] as [string, React.ReactNode]] : []),
+      ...(l.cmDeduction
+        ? ([
+            ['Sales before the CM', <span key="gs"><Peso value={l.grossSales} />{l.grossSales !== D(l.amount).toFixed(2) ? <span className="ml-1 text-xs text-muted-foreground">Official: Amount × 1.12 (OPC invoice)</span> : null}</span>],
+            ['Less credit memo', <span key="cm"><Peso value={l.cmDeduction} />{manual(true)}</span>],
+          ] as [string, React.ReactNode][])
+        : []),
+      ['Total sales', <span key="ts"><Peso value={l.totalSales} />{!l.cmDeduction && l.totalSales !== D(l.amount).toFixed(2) ? <span className="ml-1 text-xs text-muted-foreground">Official: Amount × 1.12 (OPC invoice)</span> : null}</span>],
+    ],
+    [
+      ['Channel', l.channel ?? '—'],
+      ['Sales structure', l.structure ? salesStructureLabel(l.structure) : '—'],
+      ['Comm type', l.commissionType ?? '—'],
+      ['Commission', l.commissionCode === 'SPECIAL' ? 'SPECIAL (TP and SC only)' : l.commissionCode ? COMMISSION_CODE_LABELS[l.commissionCode] : '—'],
+      ['AS / SS / SM', `${l.asCode ?? '—'} / ${l.ssCode ?? '—'} / ${l.smCode ?? '—'}`],
+    ],
+    [
+      ['Days to collect', String(l.actualDays)],
+      ['Term', COMMISSION_TERM_LABELS[l.term]],
+      ['Credit approval', <span key="ca">{yes(l.creditApproved)}{manual(ov.creditApproved != null)}</span>],
+      ['Selling price / L (total sales ÷ L)', <Peso key="s" value={l.sellingPricePerLiter} dp={4} />],
+      ['SRP / L', <span key="srp"><Peso value={l.srpPerLiter} dp={4} />{manual(!!ov.srpPerLiter)}</span>],
+      [
+        'Discounts',
+        <span key="dc">
+          {DISCOUNT_KEYS.filter((k) => l.discounts[k]).map((k) => DISCOUNT_LABELS[k]).join(', ') || 'none'}
+          {manual(Object.keys(ov.discounts ?? {}).length > 0)}
+        </span>,
+      ],
+      ['Discount amount', <Peso key="d" value={l.discountAmount} />],
+      ['SRP less discounts', <Peso key="sl" value={l.srpLessDiscounts} />],
+      ['Pricing', l.pricing ?? '—'],
+      ['Term compliance', l.termCompliance],
+    ],
+    [
+      ['P&V for the AS?', yes(l.as.eligible)],
+      ['AS liters', <Qty key="al" value={l.as.liters} />],
+      ['Volume rate / L', <Peso key="vr" value={l.as.volumeRate} dp={3} />],
+      ['Volume commission', <Peso key="vc" value={l.as.volumeAmount} />],
+      ['Price excess / L', <span key="pe"><Peso value={l.as.priceExcess} dp={4} />{ov.noPriceCommission ? <Badge tone="primary" className="ml-1">no price commission</Badge> : null}</span>],
+      ['Price rate', l.as.priceRate === null ? '—' : `${formatDecimal(l.as.priceRate, 2)}`],
+      ['Price commission', <Peso key="pc" value={l.as.priceAmount} />],
+      ['Total P&V', <Peso key="t" value={l.as.total} />],
+      ['Less TP', <Peso key="tp" value={l.as.lessTp} />],
+      ['Net P&V', <Peso key="n" value={l.as.net} />],
+      ['Non-Standard floor', <Peso key="f" value={l.as.nonStandardFloor} />],
+      ['AS paid', <Peso key="ap" value={l.as.payout} className="font-semibold" />],
+    ],
+    [
+      ['SASI? / AMSI?', `${yes(l.ss.sasi)} / ${yes(l.ss.amsi)}`],
+      ['SASI rate / L', <Peso key="sr" value={l.ss.sasiRate} />],
+      ['SASI', <Peso key="sa" value={l.ss.sasiAmount} />],
+      ['AMSI base', <Peso key="ab" value={l.ss.amsiBase} />],
+      ['AMSI (SS)', <Peso key="as" value={l.ss.amsiAmount} />],
+      ['SS paid', <Peso key="sp" value={l.ss.payout} className="font-semibold" />],
+      ['SM paid', <Peso key="mp" value={l.sm.payout} className="font-semibold" />],
+    ],
+    [
+      ['TPF no.', l.tpfNo ? `${l.tpfNo} → ${l.tp.code ?? '?'} · ₱${l.tp.perLiter ?? '?'}/L` : 'none'],
+      ['TP paid', <Peso key="tpp" value={l.tp.payout} className="font-semibold" />],
+      ['SC code', l.scCode ? `${l.scCode} → ${l.sc.code ?? '?'} · ₱${l.sc.perLiter ?? '?'}/L` : 'none'],
+      ['SC paid', <Peso key="scp" value={l.sc.payout} className="font-semibold" />],
+      ['Line total', <Peso key="lt" value={l.total} className="font-semibold" />],
+    ],
+  ];
+  return (
+    <Sheet open onOpenChange={(o) => !o && onClose()} title={`${l.invoiceNo} · ${l.itemNumber}`} description={l.customerName}>
+      {l.exceptions.length > 0 && (
+        <Alert tone={l.resolution ? 'info' : 'warning'} className="mb-3">
+          <div className="font-medium">{l.resolution ? 'Resolved: this line pays nothing.' : 'On hold: this line pays nothing until fixed.'}</div>
+          <ul className="list-disc pl-5">
+            {l.exceptions.map((e) => (
+              <li key={e.code}>{e.message}</li>
+            ))}
+          </ul>
+          {l.resolution && (
+            <div className="mt-1">
+              Reason: {l.resolution.reason}
+              {l.resolution.by ? ` (${l.resolution.by}, ${fmtDateTime(l.resolution.at)})` : ''}
+            </div>
+          )}
+          {!l.resolution && <div className="mt-1 text-xs">Fix the data on the Set up pages (the worksheet updates), or resolve it below with a reason.</div>}
+        </Alert>
+      )}
+      <div className="space-y-3">
+        {rows.map((group, i) => (
+          <dl key={i} className="grid grid-cols-[180px_1fr] gap-x-3 gap-y-1 rounded-md border border-border p-3 text-[13px]">
+            {group.map(([k, val]) => (
+              <div key={k} className="contents">
+                <dt className="text-muted-foreground">{k}</dt>
+                <dd>{val}</dd>
+              </div>
+            ))}
+          </dl>
+        ))}
+        {canWrite && (
+          <div className="rounded-md border border-primary/30 p-3">
+            <div className="mb-2 text-[13px] font-medium">Manual columns</div>
+            <InputsEditor key={l.id} lineIds={[l.id]} view={view} line={l} />
+          </div>
+        )}
+      </div>
+    </Sheet>
+  );
+}

@@ -81,6 +81,26 @@ enum ImportType {
   SALES
   COLLECTIONS
   PRICELIST
+  MASTER_DATA
+}
+
+enum SalesStructure {
+  AS_SS_SM
+  SS_SS_SM
+  IH_SS_SM
+  AS_IH_SM
+  IH_IH_SM
+  IH_IH_IH
+}
+
+enum CommissionType {
+  STANDARD
+  SPECIAL
+}
+
+enum TpType {
+  ONE_TIME
+  RECURRING
 }
 
 enum ImportStatus {
@@ -161,31 +181,31 @@ model UserRole {
 }
 
 model Person {
-  id         String       @id @default(uuid()) @db.Uuid
-  code       String       @unique
-  fullName   String
+  id        String       @id @default(uuid()) @db.Uuid
+  code      String       @unique
+  fullName  String
   /// Alternate names this person is known by in ERP exports (e.g. "M. Santos" for "Maria Santos"),
   /// matched case-insensitively alongside fullName when resolving the raw report's Salesman column.
-  aliases    String[]     @default([])
-  role       RoleCode
-  managerId  String?      @db.Uuid
-  manager    Person?      @relation("ReportingLine", fields: [managerId], references: [id])
-  reports    Person[]     @relation("ReportingLine")
-  status     PersonStatus @default(ACTIVE)
-  email      String?
-  startDate  DateTime?    @db.Date
-  endDate    DateTime?    @db.Date
-  createdAt  DateTime     @default(now())
-  updatedAt  DateTime     @updatedAt
+  aliases   String[]     @default([])
+  role      RoleCode
+  managerId String?      @db.Uuid
+  manager   Person?      @relation("ReportingLine", fields: [managerId], references: [id])
+  reports   Person[]     @relation("ReportingLine")
+  status    PersonStatus @default(ACTIVE)
+  email     String?
+  startDate DateTime?    @db.Date
+  endDate   DateTime?    @db.Date
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
 
-  user               User?
-  customersAsAS      Customer[]            @relation("CustomerAS")
-  customersAsSS      Customer[]            @relation("CustomerSS")
-  customersAsSM      Customer[]            @relation("CustomerSM")
-  components         CommissionComponent[]
-  salesBonds         SalesBond[]
-  penalties          Penalty[]
-  vouchFunds         VouchFund[]
+  user          User?
+  customersAsAS Customer[]            @relation("CustomerAS")
+  customersAsSS Customer[]            @relation("CustomerSS")
+  customersAsSM Customer[]            @relation("CustomerSM")
+  components    CommissionComponent[]
+  salesBonds    SalesBond[]
+  penalties     Penalty[]
+  vouchFunds    VouchFund[]
 
   @@index([role])
   @@index([managerId])
@@ -362,15 +382,23 @@ model ImportBatch {
   errors         Json           @default("[]") /// file-level + summary errors
   /// ReportSelectionStats (packages/shared/src/collection-report.ts) for deposit-collection uploads.
   reportStats    Json?
+  /// Master data uploads (MASTER_DATA): MasterImportMeta (apps/api/src/master-data). null for every other upload.
+  masterMeta     Json?
   createdAt      DateTime       @default(now())
   committedAt    DateTime?
 
-  rows           ImportRow[]
-  reportLines    CollectionReportLine[]
-  invoiceLines   SalesInvoiceLine[]
-  collections    Collection[]
-  exceptions     ExceptionItem[]
-  priceListItems ErpPriceListItem[]
+  rows               ImportRow[]
+  reportLines        CollectionReportLine[]
+  creditMemos        CollectionCreditMemo[]
+  masterRows         MasterDataRow[]
+  customerVersions   CustomerAccountVersion[]
+  channelPricelists  ChannelPricelist[]
+  tpfAgreements      TpfAgreement[]
+  specialCommissions SpecialCommission[]
+  invoiceLines       SalesInvoiceLine[]
+  collections        Collection[]
+  exceptions         ExceptionItem[]
+  priceListItems     ErpPriceListItem[]
 
   @@index([type, createdAt])
   @@index([fileHash])
@@ -394,36 +422,239 @@ model ImportRow {
 /// invoice line's latest payment row from an upload's raw ERIC6 export, text kept verbatim. Packaging,
 /// Volume, Official and TP are computed when read, so they follow Finance's adjustments and the AGENT list.
 model CollectionReportLine {
+  id                String      @id @default(uuid()) @db.Uuid
+  batchId           String      @db.Uuid
+  batch             ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  /// Row number in the uploaded sheet.
+  sourceRowNo       Int
+  /// 'YYYY-MM' of orDate: the report month.
+  month             String
+  invoiceDate       DateTime    @db.Date
+  invoiceNo         String
+  customerName      String
+  itemNumber        String
+  itemDescription   String
+  quantity          Decimal     @db.Decimal(18, 4)
+  amount            Decimal     @db.Decimal(18, 4)
+  orDate            DateTime    @db.Date
+  orNo              String
+  salesman          String
+  priceList         String
+  /// Finance's manual adjustments. null = use the export's value.
+  adjQuantity       Decimal?    @db.Decimal(18, 4)
+  adjAmount         Decimal?    @db.Decimal(18, 4)
+  excluded          Boolean     @default(false)
+  note              String?
+  adjustedById      String?     @db.Uuid
+  adjustedAt        DateTime?
+  /// Commission worksheet inputs Finance picks per line (the workbook's TPF NO. and SC CODE): TpfAgreement.tpfKey /
+  /// SpecialCommission.scKey. null = none.
+  tpfNo             String?
+  scCode            String?
+  /// Finance's manual columns on the worksheet; null = automatic (see WorksheetOverrides in commission-worksheet.ts).
+  creditApproved    Boolean?
+  /// Discount flags set by hand: { DR_ONLY?: boolean, PREPAID?: boolean, MOQ?: boolean, FCL?: boolean, REGULAR_FCL?: boolean }.
+  discountOverrides Json?
+  /// SRP per liter typed by Finance (a MEMO deal), instead of the pricelist's.
+  srpOverride       Decimal?    @db.Decimal(18, 4)
+  noPriceCommission Boolean     @default(false)
+  /// Pesos a credit memo deducts from the line's total sales, entered by Finance (ERIC6's CM rows don't carry it).
+  cmDeduction       Decimal?    @db.Decimal(18, 4)
+  /// An exception Finance resolved with a reason: the line still pays nothing.
+  resolvedReason    String?
+  resolvedById      String?     @db.Uuid
+  resolvedAt        DateTime?
+
+  @@unique([batchId, sourceRowNo])
+  @@index([batchId, month, orDate])
+}
+
+/// A credit memo (deduction) from an upload's raw ERIC6 export: a row whose OR No. starts with "CM", text
+/// kept verbatim. Kept apart from the monthly report (CollectionReportLine), never part of it. One row per
+/// CM per invoice line (ERIC6's repeats of the same CM under another price list are dropped).
+model CollectionCreditMemo {
   id              String      @id @default(uuid()) @db.Uuid
   batchId         String      @db.Uuid
   batch           ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
   /// Row number in the uploaded sheet.
   sourceRowNo     Int
-  /// 'YYYY-MM' of orDate: the report month.
+  /// 'YYYY-MM' of cmDate.
   month           String
   invoiceDate     DateTime    @db.Date
   invoiceNo       String
   customerName    String
   itemNumber      String
   itemDescription String
+  /// As exported (ERIC6 repeats the line's Quantity / Amount, not the credited amount).
   quantity        Decimal     @db.Decimal(18, 4)
   amount          Decimal     @db.Decimal(18, 4)
-  orDate          DateTime    @db.Date
-  orNo            String
+  /// The row's OR/CR Date and OR No.
+  cmDate          DateTime    @db.Date
+  cmNo            String
   salesman        String
   priceList       String
-  /// CreditMemoRef[]: credit memos ERIC6 shows against this line. Flagged for Finance to review.
-  creditMemos     Json        @default("[]")
-  /// Finance's manual adjustments (e.g. for a credit memo). null = use the export's value.
-  adjQuantity     Decimal?    @db.Decimal(18, 4)
-  adjAmount       Decimal?    @db.Decimal(18, 4)
-  excluded        Boolean     @default(false)
-  note            String?
-  adjustedById    String?     @db.Uuid
-  adjustedAt      DateTime?
 
   @@unique([batchId, sourceRowNo])
-  @@index([batchId, month, orDate])
+  @@index([batchId, month, cmDate])
+}
+
+// ─────────────── commission master data (Finance's commission workbook) ───────────────
+// packages/shared/src/master-data.ts reads it; docs/commission-rules.md "Master data" explains it.
+
+/// A customer in Finance's Customer List, matched to ERIC6's Customer Name by nameKey (trimmed,
+/// upper case, single spaces). Who sells it and how is in its versions.
+model CustomerAccount {
+  id         String                   @id @default(uuid()) @db.Uuid
+  name       String
+  nameKey    String                   @unique
+  /// Finance's NO# (e.g. CS1811). Not unique in their list.
+  customerNo String?
+  sinceYear  Int?
+  active     Boolean                  @default(true)
+  createdAt  DateTime                 @default(now())
+  updatedAt  DateTime                 @updatedAt
+  versions   CustomerAccountVersion[]
+}
+
+/// The customer's channel, AS / SS / SM and sales structure from a date. The version for an invoice is the
+/// latest one on or before its date (or the earliest, for older invoices). Never edited once a newer one exists.
+model CustomerAccountVersion {
+  id             String          @id @default(uuid()) @db.Uuid
+  customerId     String          @db.Uuid
+  customer       CustomerAccount @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  effectiveFrom  DateTime        @db.Date
+  /// null: Finance's list has no valid channel / structure / comm type (computing raises an exception).
+  channel        Channel?
+  /// Finance's agent codes, upper case ("IH" = in-house). Matched to People by code or alias.
+  asCode         String
+  ssCode         String
+  smCode         String
+  structure      SalesStructure?
+  commissionType CommissionType?
+  withTp         Boolean         @default(false)
+  note           String?
+  batchId        String?         @db.Uuid
+  batch          ImportBatch?    @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  createdById    String?         @db.Uuid
+  createdAt      DateTime        @default(now())
+
+  @@unique([customerId, effectiveFrom])
+  @@index([asCode])
+  @@index([ssCode])
+  @@index([smCode])
+}
+
+/// Finance's channel pricelist (the workbook's Pricelist sheet) from a date: one import = one version.
+model ChannelPricelist {
+  id            String                 @id @default(uuid()) @db.Uuid
+  name          String
+  effectiveFrom DateTime               @unique @db.Date
+  note          String?
+  batchId       String?                @db.Uuid
+  batch         ImportBatch?           @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  createdById   String?                @db.Uuid
+  createdAt     DateTime               @default(now())
+  items         ChannelPricelistItem[]
+}
+
+/// Prices per package per channel. Price per liter = price ÷ litersPerPackage (from the rules' packaging table).
+model ChannelPricelistItem {
+  id               String           @id @default(uuid()) @db.Uuid
+  pricelistId      String           @db.Uuid
+  pricelist        ChannelPricelist @relation(fields: [pricelistId], references: [id], onDelete: Cascade)
+  /// As the sheet has it; productKey is upper case (matched to the collection report's Item Number).
+  productCode      String
+  productKey       String
+  description      String?
+  packaging        String?
+  litersPerPackage Decimal?         @db.Decimal(18, 4)
+  priceEU          Decimal?         @db.Decimal(18, 4)
+  priceDL          Decimal?         @db.Decimal(18, 4)
+  priceDR          Decimal?         @db.Decimal(18, 4)
+  priceTB          Decimal?         @db.Decimal(18, 4)
+  pricePL          Decimal?         @db.Decimal(18, 4)
+  priceRM          Decimal?         @db.Decimal(18, 4)
+  /// Prices per liter Finance typed where the package price is blank: { EU?: "145", … } (PricelistItemRecord.perLiterTyped).
+  perLiterTyped    Json?
+  srp              Decimal?         @db.Decimal(18, 4)
+
+  @@unique([pricelistId, productKey])
+  @@index([productKey])
+}
+
+/// Finance's commission rules (packages/shared/src/commission-rules.ts, validated JSON with decimal strings)
+/// from a date. A change is a new version; a version is never edited.
+model CommissionRuleVersion {
+  id            String   @id @default(uuid()) @db.Uuid
+  effectiveFrom DateTime @unique @db.Date
+  rules         Json
+  note          String?
+  createdById   String?  @db.Uuid
+  createdAt     DateTime @default(now())
+}
+
+/// A third-party (TP) agreement from Finance's TPF Listing: ₱ per liter paid to tpCode, deducted from the AS.
+/// One-time: for invoiceNo. Recurring: for every order of customerName.
+model TpfAgreement {
+  id             String       @id @default(uuid()) @db.Uuid
+  tpfNo          String
+  tpfKey         String       @unique
+  entryDate      DateTime?    @db.Date
+  type           TpType?
+  invoiceNo      String?
+  invoiceDate    DateTime?    @db.Date
+  invoiceAmount  Decimal?     @db.Decimal(18, 4)
+  customerName   String?
+  customerKey    String?
+  notes          String?
+  tpName         String?
+  tpCode         String
+  amountPerLiter Decimal?     @db.Decimal(18, 4)
+  active         Boolean      @default(true)
+  batchId        String?      @db.Uuid
+  batch          ImportBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([customerKey])
+  @@index([invoiceNo])
+}
+
+/// A special commission code (SC) from Finance's Special Comm Listing: ₱ per liter paid to personCode
+/// (RSR rates, Sales Manager special rates, product deals).
+model SpecialCommission {
+  id             String       @id @default(uuid()) @db.Uuid
+  scCode         String
+  scKey          String       @unique
+  entryDate      DateTime?    @db.Date
+  kind           String?
+  description    String?
+  personName     String?
+  personCode     String
+  amountPerLiter Decimal?     @db.Decimal(18, 4)
+  active         Boolean      @default(true)
+  batchId        String?      @db.Uuid
+  batch          ImportBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+}
+
+/// A master data upload's rows, read and compared with what is saved, waiting for Finance to commit them.
+model MasterDataRow {
+  id       String      @id @default(uuid()) @db.Uuid
+  batchId  String      @db.Uuid
+  batch    ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  /// MasterList: customers, people, pricelist, tpf, sc.
+  list     String
+  sheetRow Int
+  key      String
+  /// NEW, UPDATED, UNCHANGED or DUPLICATE (a later row with the same key: not imported).
+  change   String
+  record   Json
+  changes  Json
+  issues   Json
+
+  @@index([batchId, list, change])
 }
 
 /// The AGENT / TYPE list Finance keeps beside the monthly report; TP looks each customer up in it.
@@ -491,23 +722,23 @@ model Collection {
 // ───────────────────────────── computation ─────────────────────────────
 
 model ComputeRun {
-  id              String     @id @default(uuid()) @db.Uuid
+  id              String    @id @default(uuid()) @db.Uuid
   runType         RunType
-  periodStart     DateTime   @db.Date
-  periodEnd       DateTime   @db.Date
-  status          RunStatus  @default(QUEUED)
+  periodStart     DateTime  @db.Date
+  periodEnd       DateTime  @db.Date
+  status          RunStatus @default(QUEUED)
   /// Full resolved RuleSet used for this run (CONFIDENTIAL: contains graceDays).
   rulesetSnapshot Json?
-  rulesetHash     String     @default("")
-  engineVersion   String     @default("")
+  rulesetHash     String    @default("")
+  engineVersion   String    @default("")
   totals          Json?
   error           String?
   notes           String?
-  createdById     String     @db.Uuid
-  createdAt       DateTime   @default(now())
-  lockedById      String?    @db.Uuid
+  createdById     String    @db.Uuid
+  createdAt       DateTime  @default(now())
+  lockedById      String?   @db.Uuid
   lockedAt        DateTime?
-  updatedAt       DateTime   @updatedAt
+  updatedAt       DateTime  @updatedAt
 
   resultLines ComputeResultLine[]
   exceptions  ExceptionItem[]
@@ -534,7 +765,7 @@ model ComputeResultLine {
   totalAmount        Decimal          @db.Decimal(18, 4)
   exceptions         Json             @default("[]")
 
-  components    CommissionComponent[]
+  components     CommissionComponent[]
   exceptionItems ExceptionItem[]
 
   @@unique([runId, salesInvoiceLineId])
@@ -561,22 +792,22 @@ model CommissionComponent {
 }
 
 model ExceptionItem {
-  id            String          @id @default(uuid()) @db.Uuid
-  runId         String?         @db.Uuid
-  run           ComputeRun?     @relation(fields: [runId], references: [id], onDelete: Cascade)
-  resultLineId  String?         @db.Uuid
+  id            String             @id @default(uuid()) @db.Uuid
+  runId         String?            @db.Uuid
+  run           ComputeRun?        @relation(fields: [runId], references: [id], onDelete: Cascade)
+  resultLineId  String?            @db.Uuid
   resultLine    ComputeResultLine? @relation(fields: [resultLineId], references: [id], onDelete: Cascade)
-  importBatchId String?         @db.Uuid
-  importBatch   ImportBatch?    @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
+  importBatchId String?            @db.Uuid
+  importBatch   ImportBatch?       @relation(fields: [importBatchId], references: [id], onDelete: Cascade)
   code          String
   message       String
   invoiceNo     String?
   lineNo        Int?
-  status        ExceptionStatus @default(OPEN)
+  status        ExceptionStatus    @default(OPEN)
   resolution    String?
-  resolvedById  String?         @db.Uuid
+  resolvedById  String?            @db.Uuid
   resolvedAt    DateTime?
-  createdAt     DateTime        @default(now())
+  createdAt     DateTime           @default(now())
 
   @@index([status, code])
   @@index([runId])

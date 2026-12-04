@@ -72,7 +72,23 @@ export type RateTableType = (typeof RATE_TABLE_TYPES)[number];
 export const RATE_KINDS = ['RATE', 'FORFEIT'] as const;
 export type RateKind = (typeof RATE_KINDS)[number];
 
-export const IMPORT_TYPES = ['SALES', 'COLLECTIONS', 'PRICELIST'] as const;
+/** Finance's six sales structures (Customer List "SALES STRUCTURE"): who sells the customer as AS-SS-SM. */
+export const SALES_STRUCTURES = ['AS_SS_SM', 'SS_SS_SM', 'IH_SS_SM', 'AS_IH_SM', 'IH_IH_SM', 'IH_IH_IH'] as const;
+export type SalesStructure = (typeof SALES_STRUCTURES)[number];
+/** As Finance writes them: 'AS-SS-SM'. */
+export const salesStructureLabel = (s: SalesStructure) => s.replace(/_/g, '-');
+
+/** Customer List "COMM TYPE". */
+export const COMMISSION_TYPES = ['STANDARD', 'SPECIAL'] as const;
+export type CommissionType = (typeof COMMISSION_TYPES)[number];
+
+/** TPF Listing "TP TYPE". */
+export const TP_TYPES = ['ONE_TIME', 'RECURRING'] as const;
+export type TpType = (typeof TP_TYPES)[number];
+export const TP_TYPE_LABELS: Record<TpType, string> = { ONE_TIME: 'One time', RECURRING: 'Recurring' };
+
+/** MASTER_DATA: Finance's commission workbook (Customer List, Pricelist, TPF Listing, Special Comm Listing). */
+export const IMPORT_TYPES = ['SALES', 'COLLECTIONS', 'PRICELIST', 'MASTER_DATA'] as const;
 export type ImportType = (typeof IMPORT_TYPES)[number];
 
 export const IMPORT_STATUSES = ['UPLOADED', 'VALIDATING', 'VALIDATED', 'FAILED', 'COMMITTED', 'DISCARDED'] as const;

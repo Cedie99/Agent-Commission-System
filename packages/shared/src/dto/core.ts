@@ -36,7 +36,7 @@ export interface LoginResponse {
 
 // ---------- people / customers / products ----------
 export const PersonDto = z.object({
-  code: z.string().trim().min(1).max(32),
+  code: z.string().trim().min(1).max(60),
   fullName: z.string().trim().min(1).max(200),
   role: z.enum(ROLE_CODES),
   managerId: z.string().uuid().nullable().optional(),
@@ -44,6 +44,15 @@ export const PersonDto = z.object({
   email: z.string().email().nullable().optional(),
   startDate: zIsoDate.nullable().optional(),
   endDate: zIsoDate.nullable().optional(),
+  /**
+   * Other spellings of this person's code in Finance's lists and ERIC6's Salesman column ("RSR. MLA" for
+   * "RSR.MLA", "EIRC" for "ERIC"). Matched ignoring case and extra spaces.
+   */
+  aliases: z
+    .array(z.string().trim().min(1).max(100))
+    .max(50)
+    .transform((a) => [...new Set(a)])
+    .optional(),
 });
 export type PersonDto = z.infer<typeof PersonDto>;
 

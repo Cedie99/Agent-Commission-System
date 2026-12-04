@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Download, FileSpreadsheet, FilterX, Pencil, Search, Trash2, Upload } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { D, formatDecimal, RAW_REPORT_HEADERS, REPORT_HEADERS, sum, type ImportBatchView, type ImportRowError, type ReportRowView, type ReportView } from '@ocs/shared';
+import { D, formatDecimal, RAW_REPORT_HEADERS, REPORT_HEADERS, sum, type CreditMemoView, type ImportBatchView, type ImportRowError, type ReportRowView, type ReportView } from '@ocs/shared';
 import { PackagingReferenceCard } from '@/components/app/packaging-reference';
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
@@ -43,7 +43,9 @@ function ImportsPage() {
   const canWrite = can('imports:write');
   const fileRef = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [tab, setTab] = useState<'report' | 'raw'>('report');
+  const [tab, setTab] = useState<'report' | 'cm' | 'raw'>('report');
+  /** The month shown on the Report and Credit memos tabs ('' = the API picks one). */
+  const [month, setMonth] = useState('');
 
   const history = useQuery({
     // Deposit collection uploads only; price lists have their own page (Price Lists).
@@ -70,6 +72,7 @@ function ImportsPage() {
     onSuccess: (b) => {
       setSelected(b.id);
       setTab('report');
+      setMonth('');
       if (fileRef.current) fileRef.current.value = '';
       void qc.invalidateQueries({ queryKey: ['imports'] });
     },
@@ -96,7 +99,7 @@ function ImportsPage() {
   return (
     <>
       <PageHeader
-        title="Imports"
+        title="Deposit collection report"
         description="Upload ERIC6's deposit collection report exactly as exported (the “Page 1” sheet). The system turns it into Finance's monthly sheet."
       />
       <div className="grid gap-3 lg:grid-cols-[340px_1fr]">
@@ -141,6 +144,7 @@ function ImportsPage() {
             onRowClick={(r) => {
               setSelected(r.id);
               setTab('report');
+              setMonth('');
             }}
             rowClassName={(r) => (r.id === selected ? 'bg-accent' : undefined)}
             maxHeight="300px"
@@ -193,6 +197,7 @@ function ImportsPage() {
                   {(
                     [
                       ['report', 'Report'],
+                      ['cm', 'Credit memos'],
                       ['raw', `Uploaded rows (${b.rowCount.toLocaleString()})`],
                     ] as const
                   ).map(([k, label]) => (
@@ -201,7 +206,9 @@ function ImportsPage() {
                     </button>
                   ))}
                 </div>
-                {tab === 'report' && (b.reportStats ? <ReportPanel batch={b} canWrite={canWrite} /> : <Alert tone="info">This upload was made with the old import format and has no report. Upload the ERIC6 file again to generate one.</Alert>)}
+                {tab !== 'raw' && !b.reportStats && <Alert tone="info">This upload was made with the old import format and has no report. Upload the ERIC6 file again to generate one.</Alert>}
+                {tab === 'report' && b.reportStats && <ReportPanel batch={b} canWrite={canWrite} month={month} setMonth={setMonth} />}
+                {tab === 'cm' && b.reportStats && <CreditMemoPanel batch={b} month={month} setMonth={setMonth} />}
                 {tab === 'raw' && <RawPanel batchId={b.id} />}
               </>
             )}
@@ -214,7 +221,7 @@ function ImportsPage() {
 
 // ───────────── the generated sheet ─────────────
 
-type Filter = 'all' | 'cm' | 'adjusted' | 'excluded';
+type Filter = 'all' | 'adjusted' | 'excluded';
 
 /** 'YYYY-MM-DD' → 'mm-dd-yy', the sheet's date format. */
 const sheetDate = (iso: string) => `${iso.slice(5, 7)}-${iso.slice(8, 10)}-${iso.slice(2, 4)}`;
@@ -226,8 +233,7 @@ function Acct({ value }: { value: string | null }) {
   return <span className="num block">{s.startsWith('-') ? `(${s.slice(1)})` : s}</span>;
 }
 
-function ReportPanel({ batch, canWrite }: { batch: ImportBatchView; canWrite: boolean }) {
-  const [month, setMonth] = useState<string>('');
+function ReportPanel({ batch, canWrite, month, setMonth }: { batch: ImportBatchView; canWrite: boolean; month: string; setMonth: (m: string) => void }) {
   const [filter, setFilter] = useState<Filter>('all');
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
@@ -250,7 +256,6 @@ function ReportPanel({ batch, canWrite }: { batch: ImportBatchView; canWrite: bo
     if (!r) return { rows: [] as ReportRowView[], options: {} as Record<SlicerKey, SlicerOption[]> };
     const needle = q.trim().toUpperCase();
     const base = r.rows.filter((x) => {
-      if (filter === 'cm' && !x.creditMemos.length) return false;
       if (filter === 'adjusted' && !(x.adjusted && !x.excluded)) return false;
       if (filter === 'excluded' && !x.excluded) return false;
       if (needle && ![x.invoiceNo, x.customerName, x.itemNumber, x.itemDescription, x.orNo, x.as, x.ss, x.sm].some((v) => v.toUpperCase().includes(needle))) return false;
@@ -448,7 +453,7 @@ function ReportPanel({ batch, canWrite }: { batch: ImportBatchView; canWrite: bo
           >
             {r.months.map((m) => (
               <option key={m.month} value={m.month}>
-                {sheetNameOf(m.month)} — {m.rows.toLocaleString()} rows
+                {monthLabel(m)}
               </option>
             ))}
           </Select>
@@ -457,7 +462,6 @@ function ReportPanel({ batch, canWrite }: { batch: ImportBatchView; canWrite: bo
           {(
             [
               ['all', `All ${r.rows.length.toLocaleString()}`],
-              ['cm', `Credit memo ${t.creditMemoRows}`],
               ['adjusted', `Adjusted ${t.adjustedRows}`],
               ['excluded', `Excluded ${t.excludedRows}`],
             ] as const
@@ -533,17 +537,11 @@ function ReportPanel({ batch, canWrite }: { batch: ImportBatchView; canWrite: bo
         </span>
         {stats && (
           <span>
-            From {batch.rowCount.toLocaleString()} uploaded rows, left out: {stats.creditMemoRows.toLocaleString()} credit-memo (CM) rows, {stats.zeroQuantityRows.toLocaleString()} zero-quantity rows and{' '}
+            From {batch.rowCount.toLocaleString()} uploaded rows, left out: {stats.creditMemoRows.toLocaleString()} credit-memo (CM) rows (see the Credit memos tab), {stats.zeroQuantityRows.toLocaleString()} zero-quantity rows and{' '}
             {stats.supersededRows.toLocaleString()} earlier payments / repeats of the same line.
           </span>
         )}
       </div>
-      {t.creditMemoRows > 0 && (
-        <Alert tone="warning" className="mb-2">
-          {t.creditMemoRows} line{t.creditMemoRows === 1 ? ' has' : 's have'} a credit memo against {t.creditMemoRows === 1 ? 'it' : 'them'} (highlighted). ERIC6 doesn't export the credited amount, so check each one
-          {canWrite ? ': select a cell in its row and press F2 (or “Adjust row” below the table) to correct its Quantity / Amount or exclude it' : ''}.
-        </Alert>
-      )}
       {r.agents.length === 0 && (
         <Alert tone="info" className="mb-2">
           The AGENT / TYPE list is empty, so TP is #N/A on every row.{' '}
@@ -608,20 +606,17 @@ function ReportPanel({ batch, canWrite }: { batch: ImportBatchView; canWrite: bo
             {pageRows.map((i) => {
               const x = rows[i];
               const a = agentsShown[i];
-              const cm = !!x?.creditMemos.length;
               return (
-                <tr key={x?.id ?? `agent-${i}`} className={cn(cm && 'bg-amber-50', x?.excluded && 'text-muted-foreground line-through opacity-60')}>
+                <tr key={x?.id ?? `agent-${i}`} className={cn(x?.excluded && 'text-muted-foreground line-through opacity-60')}>
                   <td
                     onMouseDown={(e) => down(e, { r: i, c: lastCol }, 'row')}
                     onMouseEnter={(e) => enter(e, { r: i, c: lastCol })}
-                    title={cm ? `Credit memo: ${x!.creditMemos.map((m) => m.orNo).join(', ')}` : undefined}
                     className={cn(
                       'sticky left-0 z-10 cursor-pointer whitespace-nowrap border border-border bg-muted px-1 text-right text-[11px] text-muted-foreground no-underline hover:bg-accent',
                       rowTouched(i) && 'bg-[#dbe4f0] font-semibold text-primary',
                     )}
                   >
                     <span className="inline-flex items-center gap-1">
-                      {cm && <span className="size-1.5 rounded-full bg-warning" />}
                       {x?.adjusted && !x.excluded && <span className="size-1.5 rounded-full bg-primary" />}
                       {x?.excluded && <span className="size-1.5 rounded-full bg-muted-foreground" />}
                       {i + 2}
@@ -684,8 +679,7 @@ function ReportPanel({ batch, canWrite }: { batch: ImportBatchView; canWrite: bo
             <span className="text-muted-foreground">{copied ? 'Copied — paste into Excel' : 'Ctrl+C copy · Esc clear'}</span>
             {canWrite && sel.anchor && rows[sel.anchor.r] && (
               <Button variant="outline" size="sm" className="ml-auto h-6" onClick={() => setEditing(rows[sel.anchor!.r]!)}>
-                <Pencil /> Adjust row {sel.anchor.r + 2}
-                {rows[sel.anchor.r]!.creditMemos.length ? ' (credit memo)' : ''} · F2
+                <Pencil /> Adjust row {sel.anchor.r + 2} · F2
               </Button>
             )}
           </>
@@ -836,6 +830,7 @@ function Td({ children, pre, className, ...rest }: React.TdHTMLAttributes<HTMLTa
 
 const MONTHS = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
 const sheetNameOf = (ym: string) => `${MONTHS[Number.parseInt(ym.slice(5, 7), 10) - 1] ?? ''} ${ym.slice(0, 4)}`;
+const monthLabel = (m: ReportView['months'][number]) => `${sheetNameOf(m.month)} — ${m.rows.toLocaleString()} rows · ${m.creditMemos.toLocaleString()} CM`;
 
 function AdjustDialog({ batchId, month, row, onClose }: { batchId: string; month: string; row: ReportRowView; onClose: () => void }) {
   const qc = useQueryClient();
@@ -858,12 +853,6 @@ function AdjustDialog({ batchId, month, row, onClose }: { batchId: string; month
           <div className="text-xs text-muted-foreground">
             Paid by {row.orNo} on {sheetDate(row.orDate)} · uploaded row {row.sourceRowNo}
           </div>
-          {row.creditMemos.length > 0 && (
-            <Alert tone="warning">
-              Credit memo{row.creditMemos.length > 1 ? 's' : ''} against this line: {row.creditMemos.map((c) => `${c.orNo} (${sheetDate(c.orDate)})`).join(', ')}. ERIC6 doesn't export the credited amount; enter the
-              corrected Quantity / Amount, or exclude the line.
-            </Alert>
-          )}
           <div className="grid grid-cols-2 gap-3">
             <Field label="Quantity" hint={`As exported: ${formatDecimal(row.originalQuantity, 2)}. Blank = use that.`}>
               <Input value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder={trim4(row.originalQuantity)} inputMode="decimal" />
@@ -876,7 +865,7 @@ function AdjustDialog({ batchId, month, row, onClose }: { batchId: string; month
             <input type="checkbox" checked={excluded} onChange={(e) => setExcluded(e.target.checked)} /> Exclude this line from the sheet
           </label>
           <Field label="Note">
-            <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. CM0000002476: 6% discount" />
+            <Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why this line was changed" />
           </Field>
           {save.error && <Alert>{save.error.message}</Alert>}
           <div className="flex justify-between gap-2">
@@ -899,6 +888,94 @@ function AdjustDialog({ batchId, month, row, onClose }: { batchId: string; month
 }
 
 const trim4 = (s: string) => (s.includes('.') ? s.replace(/\.?0+$/, '') : s);
+
+// ───────────── credit memos (CM): deductions, kept apart from the sheet ─────────────
+
+const cmNum = (header: string, get: (c: CreditMemoView) => string): ColumnDef<CreditMemoView> => ({
+  header,
+  id: header,
+  accessorFn: get,
+  sortingFn: (a, b) => D(get(a.original)).comparedTo(D(get(b.original))),
+  cell: ({ row }) => <Acct value={get(row.original)} />,
+  meta: { numeric: true },
+});
+const CM_COLUMNS: ColumnDef<CreditMemoView>[] = [
+  { header: 'CM Date', accessorKey: 'cmDate', cell: ({ row }) => sheetDate(row.original.cmDate) },
+  { header: 'CM No.', accessorKey: 'cmNo' },
+  { header: 'Invoice Date', accessorKey: 'invoiceDate', cell: ({ row }) => sheetDate(row.original.invoiceDate) },
+  { header: 'Invoice No.', accessorKey: 'invoiceNo' },
+  { header: 'Customer Name', accessorKey: 'customerName' },
+  { header: 'Item Number', accessorKey: 'itemNumber' },
+  { header: 'Item Description', accessorKey: 'itemDescription' },
+  cmNum('Quantity', (c) => c.quantity),
+  { header: 'Packaging', accessorKey: 'packaging' },
+  cmNum('Volume', (c) => c.volume),
+  cmNum('Amount', (c) => c.amount),
+  { header: 'AS', accessorKey: 'as', cell: ({ getValue }) => <span className="whitespace-pre">{getValue<string>()}</span> },
+  { header: 'SS', accessorKey: 'ss', cell: ({ getValue }) => <span className="whitespace-pre">{getValue<string>()}</span> },
+  { header: 'SM', accessorKey: 'sm', cell: ({ getValue }) => <span className="whitespace-pre">{getValue<string>()}</span> },
+  { header: 'Price List', accessorKey: 'priceList' },
+];
+
+/** The month's credit memos (by CM date), as exported. They are deductions and never part of the sheet. */
+function CreditMemoPanel({ batch, month, setMonth }: { batch: ImportBatchView; month: string; setMonth: (m: string) => void }) {
+  const [q, setQ] = useState('');
+  const report = useQuery({
+    queryKey: ['import-report', batch.id, month],
+    queryFn: () => api<ReportView>(`/imports/${batch.id}/report${month ? `?month=${month}` : ''}`),
+  });
+  const r = report.data;
+  const rows = useMemo(() => {
+    const needle = q.trim().toUpperCase();
+    const all = r?.creditMemos ?? [];
+    return needle ? all.filter((c) => [c.cmNo, c.invoiceNo, c.customerName, c.itemNumber, c.itemDescription, c.as, c.ss, c.sm].some((v) => v.toUpperCase().includes(needle))) : all;
+  }, [r, q]);
+  if (report.isLoading) return <div className="py-10 text-center text-muted-foreground">Loading…</div>;
+  if (report.error) return <Alert>{report.error.message}</Alert>;
+  if (!r) return null;
+  const shown = q.trim()
+    ? { rows: rows.length, volume: sum(rows.map((c) => D(c.volume))).toFixed(4), amount: sum(rows.map((c) => D(c.amount))).toFixed(4) }
+    : r.creditMemoTotals;
+  return (
+    <>
+      <div className="mb-2 flex flex-wrap items-end gap-3">
+        <Field label="Month (CM date)" className="w-64">
+          <Select
+            value={r.month ?? ''}
+            onChange={(e) => setMonth(e.target.value)}
+          >
+            {r.months.map((m) => (
+              <option key={m.month} value={m.month}>
+                {monthLabel(m)}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="relative w-64 pb-0.5">
+          <Search className="absolute left-2 top-2 size-3.5 text-muted-foreground" />
+          <Input placeholder="CM, invoice, customer, item, salesman" className="pl-7" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+      </div>
+      <Alert tone="info" className="mb-2">
+        Credit memos (OR No. starting with “CM”) are deductions, not payments, so they are kept here and are not part of the {r.sheetName} sheet or its export. Quantity and Amount are shown as ERIC6
+        exports them.
+      </Alert>
+      <div className="mb-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
+        <span>
+          <b className="text-foreground">{shown.rows.toLocaleString()}</b> credit memo line{shown.rows === 1 ? '' : 's'}
+          {q.trim() ? ` (of ${r.creditMemoTotals.rows.toLocaleString()})` : ''}
+        </span>
+        <span>
+          Volume <b className="text-foreground">{formatDecimal(shown.volume, 2)}</b>
+        </span>
+        <span>
+          Amount <b className="text-foreground">{formatDecimal(shown.amount, 2)}</b>
+        </span>
+      </div>
+      <DataTable columns={CM_COLUMNS} data={rows} empty={`No credit memos in ${r.sheetName}.`} maxHeight="calc(100vh - 260px)" />
+    </>
+  );
+}
 
 // ───────────── raw rows (Page 1) ─────────────
 

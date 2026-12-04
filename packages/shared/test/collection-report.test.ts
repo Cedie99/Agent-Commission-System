@@ -76,14 +76,29 @@ describe('parseRawReportRow', () => {
 });
 
 describe('selectReportLines', () => {
-  it('drops credit memo rows but flags the line they apply to', () => {
+  it('keeps credit memo rows out of the sheet, as their own list dated by the CM date', () => {
     const paid = line({ orDate: '2026-06-01', orNo: 'AR0000010773' });
     const cm = line({ orDate: '2026-01-29', orNo: 'CM0000002476' });
-    const { lines, stats } = selectReportLines([paid, cm]);
+    const { lines, creditMemos, stats } = selectReportLines([paid, cm]);
     expect(lines).toHaveLength(1);
     expect(lines[0]!.orNo).toBe('AR0000010773');
-    expect(lines[0]!.creditMemos).toEqual([{ orNo: 'CM0000002476', orDate: '2026-01-29' }]);
+    expect(lines[0]).not.toHaveProperty('creditMemos');
+    expect(creditMemos).toEqual([{ ...cm, month: '2026-01' }]);
     expect(stats.creditMemoRows).toBe(1);
+    expect(stats.supersededRows).toBe(0);
+  });
+
+  it('keeps a credit memo even when its line has no payment, and lists each CM once per line', () => {
+    const cm = line({ invoiceNo: 'DMY000001810', orDate: '2026-06-02', orNo: ' cm0000000556' });
+    const repeat = { ...cm, rowNo: seq++, priceList: 'ANOTHER PRICE LIST' };
+    const other = line({ invoiceNo: 'DMY000001810', orDate: '2026-06-09', orNo: 'CM0000000600' });
+    const { lines, creditMemos, stats } = selectReportLines([cm, repeat, other]);
+    expect(lines).toEqual([]);
+    expect(creditMemos.map((c) => [c.rowNo, c.orNo])).toEqual([
+      [cm.rowNo, ' cm0000000556'],
+      [other.rowNo, 'CM0000000600'],
+    ]);
+    expect(stats.creditMemoRows).toBe(3);
   });
 
   it('drops zero-quantity lines (price-adjustment debit memos)', () => {

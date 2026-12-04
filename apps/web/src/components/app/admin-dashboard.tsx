@@ -37,7 +37,7 @@ import { fmtDateTime, plural, timeAgo } from '@/lib/utils';
 /** Every page where Admin changes what the system uses, in plain words. Icons match the side menu. */
 const FEATURES: { to: string; label: string; text: string; icon: LucideIcon }[] = [
   { to: '/users', label: 'Users', text: 'Sign-in accounts, roles and access', icon: UserCog },
-  { to: '/imports', label: 'Imports', text: 'Upload the ERIC6 deposit collection report and get the monthly sheet', icon: Upload },
+  { to: '/imports', label: 'Deposit report', text: 'Upload the ERIC6 deposit collection report and get the monthly sheet', icon: Upload },
   { to: '/price-lists', label: 'Price Lists', text: 'Import ERIC6 price lists, and search or correct saved prices', icon: Tags },
   { to: '/settings', label: 'Settings', text: 'AGENT / TYPE list, and how price list files are read', icon: Settings },
 ];
