@@ -155,7 +155,7 @@ function WorksheetPage() {
                         {' '}
                         (
                         <Link to="/pricelists" className="underline">
-                          Pricelists
+                          Channel pricelists
                         </Link>
                         )
                       </>

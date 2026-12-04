@@ -109,7 +109,7 @@ function PricelistsPage() {
   return (
     <>
       <PageHeader
-        title="Pricelists"
+        title="Channel pricelists"
         description={
           <>
             Finance's channel pricelist. An invoice uses the version in force on its date. When prices change, add a new version from the date they apply: it starts as a copy, and you change what changed. Price per

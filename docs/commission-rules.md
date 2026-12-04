@@ -102,7 +102,7 @@ Rules, following the workbook's own lookups:
    products in the September workbook, e.g. 953 PL ₱139/L), that typed price is used (and flagged in the preview).
    A blank price is never read as ₱0: the line goes on hold instead.
    **After the first upload the app is the master** (Finance no longer maintains the workbook's lists): on the
-   Pricelists page Finance adds a **new version from a date** (a copy of an existing version, or empty) and changes
+   Channel pricelists page Finance adds a **new version from a date** (a copy of an existing version, or empty) and changes
    the prices that change, or adds, changes and removes a product in a version. A change made in place re-prices every
    month that version covers, since the worksheet is computed when read; a price change from a date is a new
    version. Liters per package come from the packaging table of the rules in force on the version's date, as on
