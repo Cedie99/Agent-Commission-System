@@ -84,6 +84,19 @@ export class WorksheetService {
       where: { batchId: batch.id, month, excluded: false },
       orderBy: [{ orDate: 'desc' }, { sourceRowNo: 'asc' }],
     });
+    // The upload's credit memos on these lines (same invoice and item), whatever month their CM date is in.
+    const memos = await this.prisma.collectionCreditMemo.findMany({
+      where: { batchId: batch.id, invoiceNo: { in: [...new Set(rows.map((r) => r.invoiceNo))] } },
+      orderBy: [{ cmDate: 'asc' }, { cmNo: 'asc' }],
+      select: { invoiceNo: true, itemNumber: true, cmNo: true, cmDate: true },
+    });
+    const memosByLine = new Map<string, { cmNo: string; cmDate: string }[]>();
+    for (const m of memos) {
+      const k = `${m.invoiceNo}${m.itemNumber}`;
+      const list = memosByLine.get(k) ?? memosByLine.set(k, []).get(k)!;
+      if (!list.some((x) => x.cmNo === m.cmNo)) list.push({ cmNo: m.cmNo, cmDate: isoDate(m.cmDate) });
+    }
+    const creditMemosOf = (invoiceNo: string, itemNumber: string) => memosByLine.get(`${invoiceNo}${itemNumber}`) ?? [];
     const inputs = rows.map((r) => {
       const cells = reportCells(
         {
@@ -121,7 +134,9 @@ export class WorksheetService {
           discounts: (r.discountOverrides ?? null) as WorksheetOverrides['discounts'],
           srpPerLiter: r.srpOverride ? toD(r.srpOverride).toFixed() : null,
           noPriceCommission: r.noPriceCommission,
+          cmDeduction: r.cmDeduction ? toD(r.cmDeduction).toFixed() : null,
         },
+        creditMemos: creditMemosOf(r.invoiceNo, r.itemNumber),
         resolution: r.resolvedReason ? { reason: r.resolvedReason, by: r.resolvedById, at: r.resolvedAt?.toISOString() ?? '' } : null,
       };
     });
@@ -216,7 +231,7 @@ export class WorksheetService {
     if (dto.scCode && !(await this.prisma.specialCommission.findUnique({ where: { scKey: dto.scCode } }))) {
       throw new BadRequestException(`SC code ${dto.scCode} isn’t in the Special Comm Listing`);
     }
-    const select = { id: true, tpfNo: true, scCode: true, creditApproved: true, discountOverrides: true, srpOverride: true, noPriceCommission: true, resolvedReason: true } as const;
+    const select = { id: true, tpfNo: true, scCode: true, creditApproved: true, discountOverrides: true, srpOverride: true, noPriceCommission: true, cmDeduction: true, resolvedReason: true } as const;
     const before = await this.prisma.collectionReportLine.findMany({ where: { id: { in: dto.lineIds } }, select });
     if (before.length !== dto.lineIds.length) throw new BadRequestException('Some of those lines no longer exist. Reload the worksheet.');
 
@@ -226,6 +241,7 @@ export class WorksheetService {
     if (dto.creditApproved !== undefined) data.creditApproved = dto.creditApproved;
     if (dto.srpPerLiter !== undefined) data.srpOverride = dto.srpPerLiter === null ? null : new Prisma.Decimal(dto.srpPerLiter);
     if (dto.noPriceCommission !== undefined) data.noPriceCommission = dto.noPriceCommission ?? false;
+    if (dto.cmDeduction !== undefined) data.cmDeduction = dto.cmDeduction === null ? null : new Prisma.Decimal(dto.cmDeduction);
     if (dto.resolveReason !== undefined) {
       data.resolvedReason = dto.resolveReason;
       data.resolvedById = dto.resolveReason === null ? null : user.id;

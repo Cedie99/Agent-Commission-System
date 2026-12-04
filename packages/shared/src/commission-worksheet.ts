@@ -11,7 +11,8 @@
  *  - Discounts [S–AD]: credit approval is always YES. DR ONLY (6%) applies to invoices whose number doesn't
  *    start with "O"; PREPAID (3%) when the term is PREPAID. MOQ, FCL and REGULAR FCL aren't applied yet
  *    (open question). A discount is SRP per liter × liters × its percent (RM: none).
- *  - Total sales [Q]: the report's Official (Amount × 1.12, rounded) for OPC invoices, else its Amount.
+ *  - Total sales [Q]: the report's Official (Amount × 1.12, rounded) for OPC invoices, else its Amount, less the
+ *    credit memo deduction Finance enters (Finance types TOTAL SALES net of the CM; ERIC6's CM rows don't carry it).
  *  - Pricing [AP]: RM is always Non-Standard; otherwise Standard when total sales ≥ SRP × liters − discounts.
  *    Term compliance [AQ]: Standard when the term is Prepaid to 120 days.
  *  - AS [AR–BC]: liters (0 for SPECIAL and IH-IH-SM) × the volume rate (the Standard table only when both
@@ -50,6 +51,8 @@ export interface WorksheetLineInput {
   /** The OR/CR date of the payment that completed the line. */
   collectionDate: string;
   orNo: string;
+  /** The upload's credit memos (CM rows) on this invoice line, for Finance to check; they deduct nothing by themselves. */
+  creditMemos?: { cmNo: string; cmDate: string }[];
   /** Picked by Finance per line; null = none. */
   tpfNo: string | null;
   scCode: string | null;
@@ -69,6 +72,8 @@ export interface WorksheetOverrides {
   srpPerLiter?: string | null;
   /** No price commission on this line (Finance blanks the PRICE EXCESS cell, e.g. "No Overprice" MEMO deals). */
   noPriceCommission?: boolean | null;
+  /** Peso amount a credit memo deducts from the line's total sales, entered by Finance. Decimal string. */
+  cmDeduction?: string | null;
 }
 
 /** The customer's version in force on the invoice date. */
@@ -122,6 +127,7 @@ export const WORKSHEET_EXCEPTIONS = {
   UNKNOWN_TPF: 'TPF no. not in the TPF Listing, inactive or without an amount',
   UNKNOWN_SC: 'SC code not in the Special Comm Listing, inactive or without an amount',
   MISSING_PAYEE: 'Commission with no agent code to pay it to',
+  CM_WHOLE_SALE: 'The credit memo deduction is the whole sale or more: exclude the line on the deposit report instead',
 } as const;
 export type WorksheetExceptionCode = keyof typeof WORKSHEET_EXCEPTIONS;
 
@@ -183,6 +189,10 @@ export interface WorksheetLine extends WorksheetLineInput {
    * invoices, whose ERIC6 amount is before VAT; the Amount for every other invoice.
    */
   totalSales: string;
+  /** Total sales before the credit memo deduction (the Official for OPC invoices, else the Amount). */
+  grossSales: string;
+  /** The credit memo deduction Finance entered, 2 dp; null = none. */
+  cmDeduction: string | null;
   sellingPricePerLiter: string | null;
   srpPerLiter: string | null;
   creditApproved: boolean;
@@ -252,10 +262,13 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
   const liters = D(line.liters);
   // TOTAL SALES [Q]: OPC invoices are exported before VAT, so Finance uses the report's Official column for them.
   const official = officialOf(line.invoiceNo, D(line.amount));
-  const amount = official ?? D(line.amount);
+  const gross = official ?? D(line.amount);
+  const ov = line.overrides ?? {};
+  // Credit memo: Finance's deduction from total sales (the CM rows in ERIC6's report don't say how much).
+  const cm = ov.cmDeduction ? D(ov.cmDeduction) : null;
+  const amount = cm ? gross.minus(cm) : gross;
   const actualDays = daysFromTo(line.invoiceDate, line.collectionDate);
   const term = commissionTermFor(actualDays, ctx.terms);
-  const ov = line.overrides ?? {};
   const creditApproved = ov.creditApproved ?? true;
   const termCompliance = creditApproved && COMPLIANT_TERMS.includes(term) ? 'STANDARD' : 'NON_STANDARD';
   const discounts: Record<DiscountKey, boolean> = {
@@ -270,6 +283,7 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
   if (!customer) raise('CUSTOMER_NOT_IN_LIST');
   else if (!customer.channel || !customer.structure || !customer.commissionType) raise('CUSTOMER_INCOMPLETE');
   if (!liters.gt(0)) raise('MISSING_VOLUME');
+  if (cm && !amount.gt(0)) raise('CM_WHOLE_SALE', `₱${money(cm!)} on ₱${money(gross)}`);
 
   const channel = customer?.channel ?? null;
   const special = customer?.commissionType === 'SPECIAL';
@@ -384,6 +398,8 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
     actualDays,
     term,
     totalSales: amount.toFixed(2),
+    grossSales: gross.toFixed(2),
+    cmDeduction: cm ? money(cm) : null,
     sellingPricePerLiter: sellingPricePerLiter ? str(sellingPricePerLiter) : null,
     srpPerLiter: srp ? str(srp) : null,
     creditApproved,
@@ -527,6 +543,14 @@ export const SetWorksheetInputsDto = z
       .nullable()
       .optional(),
     noPriceCommission: z.boolean().nullable().optional(),
+    /** The credit memo deduction from total sales (pesos); null removes it. */
+    cmDeduction: z
+      .string()
+      .trim()
+      .refine((v) => isDecimalString(v) && D(v).gt(0), { message: 'The credit memo deduction must be an amount above 0, e.g. "1000"' })
+      .transform((v) => D(v).toFixed())
+      .nullable()
+      .optional(),
     /** Resolve the line's exception with a reason (it still pays nothing); null un-resolves it. */
     resolveReason: z.string().trim().min(3, 'Give a reason').max(500).nullable().optional(),
   })

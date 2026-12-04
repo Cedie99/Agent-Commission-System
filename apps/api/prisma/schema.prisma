@@ -458,6 +458,8 @@ model CollectionReportLine {
   /// SRP per liter typed by Finance (a MEMO deal), instead of the pricelist's.
   srpOverride       Decimal?    @db.Decimal(18, 4)
   noPriceCommission Boolean     @default(false)
+  /// Pesos a credit memo deducts from the line's total sales, entered by Finance (ERIC6's CM rows don't carry it).
+  cmDeduction       Decimal?    @db.Decimal(18, 4)
   /// An exception Finance resolved with a reason: the line still pays nothing.
   resolvedReason    String?
   resolvedById      String?     @db.Uuid

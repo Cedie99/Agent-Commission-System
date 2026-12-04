@@ -112,7 +112,7 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   actual days): Finance's Commission Computation sheet, computed on read from a month of a deposit collection upload
   and the master data. Pure math in `packages/shared/src/commission-worksheet.ts` (tests reproduce workbook rows);
   API `apps/api/src/worksheet`. Finance's manual columns per line (TPF no., SC code, credit approval, discount flags, SRP
-  override, no price commission, exception resolved with a reason) are columns on `CollectionReportLine`.
+  override, no price commission, less credit memo, exception resolved with a reason) are columns on `CollectionReportLine`.
   Payees are agent codes (People records optional); "IH" is never paid.
 - When adding an engine rule: add tests first (including grace/edge cases), keep explanations agent-safe, and bump `ENGINE_VERSION`.
 

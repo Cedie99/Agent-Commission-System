@@ -297,6 +297,29 @@ describe('Finance’s manual columns (overrides)', () => {
     expect(r.as.priceAmount).toBe('0.00');
     expect(r.as.payout).toBe('350.00');
   });
+  it('a credit memo deduction lowers total sales before anything is computed (as Finance types TOTAL SALES net of the CM)', () => {
+    const base = computeWorksheetLine(line(), ctx());
+    expect(base).toMatchObject({ grossSales: '11000.00', totalSales: '11000.00', cmDeduction: null });
+    // ₱1,000 off: sold at exactly the SRP, still Standard, but no price excess left.
+    const r = computeWorksheetLine(line({ overrides: { cmDeduction: '1000' } }), ctx());
+    expect(r).toMatchObject({ grossSales: '11000.00', totalSales: '10000.00', cmDeduction: '1000.00', sellingPricePerLiter: '100', pricing: 'STANDARD' });
+    expect(r.as).toMatchObject({ priceExcess: '0', priceAmount: '0.00', payout: '350.00' });
+    // ₱2,000 off: below SRP with no discount on an "O" invoice, so Non-Standard (30 days EU: ₱1.50/L).
+    const ns = computeWorksheetLine(line({ overrides: { cmDeduction: '2000' } }), ctx());
+    expect(ns.pricing).toBe('NON_STANDARD');
+    expect(ns.as).toMatchObject({ volumeRate: '1.5', payout: '150.00' });
+  });
+  it('on an OPC invoice the credit memo comes off the Official amount', () => {
+    const r = computeWorksheetLine(line({ invoiceNo: 'OPC1', amount: '1000.40', overrides: { cmDeduction: '120' } }), ctx());
+    expect(r).toMatchObject({ grossSales: '1120.00', totalSales: '1000.00', cmDeduction: '120.00' });
+  });
+  it('a credit memo taking the whole sale holds the line (Finance excludes such a line instead)', () => {
+    for (const cm of ['11000', '11000.01']) {
+      const r = computeWorksheetLine(line({ overrides: { cmDeduction: cm } }), ctx());
+      expect(r.exceptions.map((e) => e.code)).toEqual(['CM_WHOLE_SALE']);
+      expect(r.total).toBe('0.00');
+    }
+  });
 });
 
 describe('summarizeWorksheet', () => {

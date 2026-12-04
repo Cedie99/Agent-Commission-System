@@ -165,6 +165,13 @@ month of a deposit collection upload: one line per report line (excluded lines l
   (a MEMO deal's price, e.g. ₱110/L; it replaces the pricelist's, so a product missing from the pricelist can still be
   computed), and **no price commission** (Finance's blanked PRICE EXCESS cell, e.g. "No Overprice" MEMO deals; it also
   leaves price commission out of the AMSI base). A MEMO deal's flat ₱/L commission is an SC code.
+- **Credit memos** (deductions, *kaltas*): Finance types TOTAL SALES net of the CM in their sheet, and ERIC6's CM rows
+  repeat the line's full Amount, not the credited amount (checked 2026-12-04: on 5,032 of 5,032 CM rows with a payment;
+  Finance's sheet lowers 15 of 40 such invoices by amounts such as ₱1,000 and ₱1,155.50, and has no CM column). So
+  Finance enters **Less credit memo (₱)** on a line: total sales = the Amount (the Official for OPC) − the CM, and
+  everything (pricing, price excess, commission) is computed on what is left. The worksheet marks lines with a CM row in
+  the upload ("CM", filter "With credit memo") but deducts nothing by itself. A CM equal to or larger than the sale holds
+  the line (`CM_WHOLE_SALE`): exclude such a line on the deposit report instead.
 - **Exceptions** are fixed on the Set up pages (the worksheet recomputes when opened), or **resolved with a
   reason**: the line still pays nothing, but leaves the on-hold count; who and when are kept.
 - **Total sales** (the sheet's TOTAL SALES): for **OPC invoices** the report's Official (Amount × 1.12, rounded to the

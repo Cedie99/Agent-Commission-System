@@ -36,7 +36,8 @@ import { fmtDate, fmtDateTime, monthLabel, plural } from '@/lib/utils';
 export const Route = createFileRoute('/_app/commission')({ component: WorksheetPage });
 
 const PAGE = 200;
-type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual';
+type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual' | 'cm';
+const hasCm = (l: WorksheetLine) => (l.creditMemos?.length ?? 0) > 0;
 const DISCOUNT_LABELS: Record<DiscountKey, string> = { DR_ONLY: 'DR ONLY (6%)', PREPAID: 'PREPAID (3%)', MOQ: 'MOQ (1.5%)', FCL: 'FCL (1.5%)', REGULAR_FCL: 'REGULAR FCL (3%)' };
 const ROLE_LABELS = { AS: 'Account Specialist', SS: 'Sales Specialist', SM: 'Sales Manager', TP: 'Third party (TP)', SC: 'Special commission' } as const;
 
@@ -181,7 +182,7 @@ function WorksheetPage() {
 }
 
 /** Lines with any of Finance's manual columns set. */
-const hasManual = (l: WorksheetLine) => !!l.tpfNo || !!l.scCode || (!!l.overrides && (l.overrides.creditApproved != null || Object.keys(l.overrides.discounts ?? {}).length > 0 || !!l.overrides.srpPerLiter || !!l.overrides.noPriceCommission));
+const hasManual = (l: WorksheetLine) => !!l.tpfNo || !!l.scCode || (!!l.overrides && (l.overrides.creditApproved != null || Object.keys(l.overrides.discounts ?? {}).length > 0 || !!l.overrides.srpPerLiter || !!l.overrides.noPriceCommission || !!l.overrides.cmDeduction));
 
 function useSaveInputs(onSaved?: () => void) {
   const qc = useQueryClient();
@@ -323,6 +324,7 @@ function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean
       if (filter === 'resolved' && !(l.exceptions.length && l.resolution)) return false;
       if (filter === 'paying' && !l.payouts.length) return false;
       if (filter === 'manual' && !hasManual(l)) return false;
+      if (filter === 'cm' && !hasCm(l)) return false;
       if (!k) return true;
       return [l.customerName, l.invoiceNo, l.itemNumber, l.itemDescription, l.asCode, l.ssCode, l.smCode, l.tpfNo, l.scCode].some((s) => s?.toUpperCase().includes(k));
     });
@@ -383,6 +385,11 @@ function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean
                 on hold
               </Badge>
             ))}
+          {hasCm(row.original) && (
+            <Badge tone={row.original.cmDeduction ? 'primary' : 'warning'} title={`Credit memo ${row.original.creditMemos!.map((m) => m.cmNo).join(', ')}${row.original.cmDeduction ? `: ₱${row.original.cmDeduction} deducted` : ': no deduction entered'}`}>
+              CM
+            </Badge>
+          )}
           {hasManual(row.original) && (
             <Badge tone="primary" title="Finance set a manual column on this line">
               manual
@@ -420,6 +427,7 @@ function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean
             ['held', `On hold (${view.summary.exceptionLines})`],
             ['resolved', `Resolved (${view.summary.resolvedLines})`],
             ['manual', 'Manual'],
+            ['cm', `With credit memo (${view.lines.filter(hasCm).length})`],
           ]}
         />
         <span className="ml-auto text-xs text-muted-foreground">
@@ -474,6 +482,7 @@ function InputsEditor({ lineIds, view, line, onSaved }: { lineIds: string[]; vie
   const [discount, setDiscount] = useState<DiscountKey>('DR_ONLY');
   const [discountTo, setDiscountTo] = useState<Tri>('');
   const [srp, setSrp] = useState(line?.overrides?.srpPerLiter ?? '');
+  const [cm, setCm] = useState(line?.overrides?.cmDeduction ?? '');
   const [reason, setReason] = useState(line?.resolution?.reason ?? '');
   const go = (dto: Omit<SetWorksheetInputsDto, 'lineIds'>) => save.mutate({ lineIds, ...dto } as SetWorksheetInputsDto);
   const busy = save.isPending;
@@ -550,6 +559,15 @@ function InputsEditor({ lineIds, view, line, onSaved }: { lineIds: string[]; vie
           Use the pricelist
         </Button>
       </Row>
+      <Row label="Less credit memo (₱)">
+        <Input value={cm} onChange={(e) => setCm(e.target.value)} placeholder="e.g. 1000" className="w-28" inputMode="decimal" aria-label="Credit memo deduction" />
+        <Button size="sm" disabled={!cm.trim() || busy} onClick={() => go({ cmDeduction: cm.trim() })}>
+          Deduct
+        </Button>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ cmDeduction: null })}>
+          Remove
+        </Button>
+      </Row>
       <Row label="Price commission">
         <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ noPriceCommission: true })}>
           None on {lineIds.length === 1 ? 'this line' : 'these lines'}
@@ -597,7 +615,14 @@ function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine;
       ['Item', `${l.itemNumber} · ${l.itemDescription}`],
       ['Liters', <Qty key="l" value={l.liters} suffix="L" />],
       ['Amount', <Peso key="a" value={l.amount} />],
-      ['Total sales', <span key="ts"><Peso value={l.totalSales} />{l.totalSales !== D(l.amount).toFixed(2) ? <span className="ml-1 text-xs text-muted-foreground">Official: Amount × 1.12 (OPC invoice)</span> : null}</span>],
+      ...(hasCm(l) ? [['Credit memos', <span key="cms">{l.creditMemos!.map((m) => `${m.cmNo} · ${fmtDate(m.cmDate)}`).join(', ')}</span>] as [string, React.ReactNode]] : []),
+      ...(l.cmDeduction
+        ? ([
+            ['Sales before the CM', <span key="gs"><Peso value={l.grossSales} />{l.grossSales !== D(l.amount).toFixed(2) ? <span className="ml-1 text-xs text-muted-foreground">Official: Amount × 1.12 (OPC invoice)</span> : null}</span>],
+            ['Less credit memo', <span key="cm"><Peso value={l.cmDeduction} />{manual(true)}</span>],
+          ] as [string, React.ReactNode][])
+        : []),
+      ['Total sales', <span key="ts"><Peso value={l.totalSales} />{!l.cmDeduction && l.totalSales !== D(l.amount).toFixed(2) ? <span className="ml-1 text-xs text-muted-foreground">Official: Amount × 1.12 (OPC invoice)</span> : null}</span>],
     ],
     [
       ['Channel', l.channel ?? '—'],
