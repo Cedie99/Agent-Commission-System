@@ -1,0 +1,168 @@
+/**
+ * The commission worksheet as PDFs, to print or send (Commission worksheet → Download PDF, and an agent code's lines
+ * panel → PDF). A4 landscape, amounts in pesos.
+ *  - The month: the totals by role, the totals by agent code, then every line with what each agent code is paid on it
+ *    and why a line is on hold (fewer columns than the Excel file, so it fits the page).
+ *  - One agent code: its total by commission type, then the lines that pay it and its share of each.
+ * Like the Excel files, they leave out actual days (they reveal the confidential grace period); the term is there.
+ * Both end with "Prepared by" (with the name of the account that downloaded it) and "Approved by" lines to sign.
+ */
+import {
+  COMMISSION_COMPONENTS,
+  COMMISSION_TERM_LABELS,
+  D,
+  formatDecimal,
+  formatPHP,
+  PAYEE_ROLES_IN_WORKSHEET,
+  ROLE_COMPONENTS,
+  sum,
+  type CommissionComponent,
+  type WorksheetLine,
+  type WorksheetView,
+} from '@ocs/shared';
+import { GREY, pdfDocument, pdfTable, renderPdf, signatures, type PdfCell, type PdfContent } from '../common/pdf';
+import { monthTitle, payeeLines, ROLE_LABELS, type PayeeKey } from './worksheet-export';
+
+const SHORT: Record<CommissionComponent, string> = { VOLUME: 'Volume', PRICE: 'Price', LESS_TP: 'Less TP', FLOOR: 'Floor', SASI: 'SASI', AMSI: 'AMSI', TP: 'TP', SC: 'SC' };
+
+/** 1,234.50; zero and blank as "-". */
+const amount = (v: string | null | undefined) => (v == null || D(v).isZero() ? '-' : formatDecimal(v, 2));
+/** '2026-06-21' → '06-21-26' (Finance's date format). */
+const shortDate = (iso: string) => `${iso.slice(5, 7)}-${iso.slice(8, 10)}-${iso.slice(2, 4)}`;
+/** Manila time, as Finance reads it, wherever the server runs. */
+const prepared = (at: Date) => new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' }).format(at);
+
+const tile = (label: string, value: string, width: number | '*' = '*') => ({ width, stack: [{ text: label, color: GREY }, { text: value, fontSize: 11, bold: true }] });
+const tiles = (items: PdfContent[]) => ({ columns: items, columnGap: 10, margin: [0, 10, 0, 0] });
+
+/** The code paid on a line, with its amount under it (blank when nobody is). */
+function paid(code: string | null, payout: string): PdfCell {
+  if (!code) return '';
+  return { stack: [code, { text: amount(payout), alignment: 'right' }] };
+}
+
+/** Why a line pays nothing, and Finance's reason when it was resolved. */
+function onHold(l: WorksheetLine): string {
+  const parts = l.exceptions.map((e) => e.message);
+  if (l.resolution) parts.push(`Resolved: ${l.resolution.reason}`);
+  return parts.join('\n');
+}
+
+/** Who downloaded the file (their account's name, printed on Prepared by) and when. */
+export interface Prepared {
+  by?: string;
+  at?: Date;
+}
+
+/** The month: Commission worksheet → Download PDF. */
+export function worksheetPdfDefinition(v: WorksheetView, { by, at = new Date() }: Prepared = {}) {
+  const month = monthTitle(v.month ?? '');
+  const s = v.summary;
+  const content: PdfContent[] = [
+    { text: 'Commission worksheet', style: 'title' },
+    { text: `${month} · from the deposit collection upload ${v.batch?.fileName ?? ''}`, style: 'sub' },
+    {
+      text: `Prepared ${prepared(at)}. The worksheet is computed from the data when it's read: changes made after this time aren't in this file. Lines on hold pay nothing until the data is fixed.`,
+      style: 'note',
+    },
+    tiles([
+      tile('Total commission', formatPHP(s.total), 90),
+      ...PAYEE_ROLES_IN_WORKSHEET.map((r) => tile(ROLE_LABELS[r], formatPHP(s.byRole[r]))),
+      tile('Lines', s.lines.toLocaleString('en-US'), 50),
+      tile('On hold', `${s.exceptionLines.toLocaleString('en-US')}${s.resolvedLines ? ` · ${s.resolvedLines} resolved` : ''}`, 70),
+    ]),
+    { text: `By agent code (${s.payees.length})`, style: 'h2' },
+    pdfTable({
+      headers: ['Agent code', 'Paid as', 'Lines', ...COMMISSION_COMPONENTS.map((c) => SHORT[c]), 'Total'],
+      widths: [80, 100, 32, ...COMMISSION_COMPONENTS.map(() => '*' as const), 62],
+      numeric: [2, ...COMMISSION_COMPONENTS.map((_, i) => i + 3), COMMISSION_COMPONENTS.length + 3],
+      rows: s.payees.map((p) => [p.code, `${p.role} · ${ROLE_LABELS[p.role]}`, String(p.lines), ...COMMISSION_COMPONENTS.map((c) => amount(p.components[c])), amount(p.amount)]),
+      total: ['Total', '', '', ...COMMISSION_COMPONENTS.map((c) => amount(s.byComponent[c])), amount(s.total)],
+    }),
+    { text: `Lines (${s.lines.toLocaleString('en-US')})`, style: 'h2', pageBreak: 'before' },
+    pdfTable({
+      headers: ['Collected', 'Invoice no.', 'Customer', 'Item', 'Liters', 'Total sales', 'Term', 'AS', 'SS', 'SM', 'TP', 'SC', 'Commission', 'On hold (pays nothing)'],
+      widths: [32, 50, '*', 34, 38, 46, 30, 48, 48, 48, 48, 48, 46, '*'],
+      numeric: [4, 5, 12],
+      rows: v.lines.map((l) => [
+        shortDate(l.collectionDate),
+        l.invoiceNo,
+        l.customerName,
+        l.itemNumber,
+        formatDecimal(l.liters, 2),
+        formatDecimal(l.totalSales, 2),
+        COMMISSION_TERM_LABELS[l.term],
+        paid(l.asCode, l.as.payout),
+        paid(l.ssCode, l.ss.payout),
+        paid(l.smCode, l.sm.payout),
+        paid(l.tp.code, l.tp.payout),
+        paid(l.sc.code, l.sc.payout),
+        amount(l.total),
+        { text: onHold(l), color: l.resolution ? GREY : '#B45309' },
+      ]),
+      total: ['Total', '', '', '', '', '', '', amount(s.byRole.AS), amount(s.byRole.SS), amount(s.byRole.SM), amount(s.byRole.TP), amount(s.byRole.SC), amount(s.total), ''],
+    }),
+    signatures(by),
+  ];
+  return pdfDocument({ title: `Commission worksheet ${month}`, footer: `Commission worksheet · ${month}`, content });
+}
+
+/** One agent code: its lines panel → PDF. */
+export function agentPdfDefinition(v: WorksheetView, p: PayeeKey, { by, at = new Date() }: Prepared = {}) {
+  const month = monthTitle(v.month ?? '');
+  const lines = payeeLines(v, p);
+  const comps = ROLE_COMPONENTS[p.role];
+  const compTotal = (c: CommissionComponent) => sum(lines.map((l) => D(l.payout.components[c] ?? '0'))).toFixed(2);
+  const total = sum(lines.map((l) => D(l.payout.amount))).toFixed(2);
+  const content: PdfContent[] = [
+    { text: `Commission · ${p.code}`, style: 'title' },
+    { text: `${ROLE_LABELS[p.role]} (${p.role}) · ${month}`, style: 'sub' },
+    {
+      text: `Prepared ${prepared(at)}, from the deposit collection upload ${v.batch?.fileName ?? ''}. Only lines that pay this agent code are listed.`,
+      style: 'note',
+    },
+    tiles([
+      tile('Total commission', formatPHP(total), 110),
+      tile('Lines', lines.length.toLocaleString('en-US'), 60),
+      ...(comps.length > 1 ? comps.map((c) => tile(SHORT[c], formatPHP(compTotal(c)), 90)) : []),
+      { width: '*', text: '' },
+    ]),
+    { text: 'Lines', style: 'h2' },
+    pdfTable({
+      headers: ['Collected', 'OR no.', 'Invoice date', 'Invoice no.', 'Customer', 'Item', 'Liters', 'Total sales', 'Term', ...comps.map((c) => SHORT[c]), 'Commission'],
+      widths: [34, 50, 42, 52, '*', 40, 42, 52, 34, ...comps.map(() => 48), 54],
+      numeric: [6, 7, ...comps.map((_, i) => i + 9), comps.length + 9],
+      rows: lines.map(({ line: l, payout }) => [
+        shortDate(l.collectionDate),
+        l.orNo,
+        shortDate(l.invoiceDate),
+        l.invoiceNo,
+        l.customerName,
+        l.itemNumber,
+        formatDecimal(l.liters, 2),
+        formatDecimal(l.totalSales, 2),
+        COMMISSION_TERM_LABELS[l.term],
+        ...comps.map((c) => amount(payout.components[c])),
+        amount(payout.amount),
+      ]),
+      total: [
+        'Total',
+        '',
+        '',
+        '',
+        '',
+        '',
+        formatDecimal(sum(lines.map((l) => D(l.line.liters))), 2),
+        formatDecimal(sum(lines.map((l) => D(l.line.totalSales))), 2),
+        '',
+        ...comps.map((c) => amount(compTotal(c))),
+        amount(total),
+      ],
+    }),
+    signatures(by),
+  ];
+  return pdfDocument({ title: `Commission ${p.code} ${month}`, footer: `${p.code} (${p.role}) · ${month}`, content });
+}
+
+export const worksheetPdf = (v: WorksheetView, preparedBy?: string) => renderPdf(worksheetPdfDefinition(v, { by: preparedBy }));
+export const agentPdf = (v: WorksheetView, p: PayeeKey, preparedBy?: string) => renderPdf(agentPdfDefinition(v, p, { by: preparedBy }));

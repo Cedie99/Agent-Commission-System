@@ -2,7 +2,6 @@ import { BadRequestException, Body, ConflictException, Controller, Get, Injectab
 import { serializeRuleSet } from '@ocs/engine';
 import { Prisma } from '@prisma/client';
 import {
-  NO_PRICE_LIST_GROUP,
   PricelistDto,
   RateTableDto,
   UpdateListPriceDto,
@@ -29,7 +28,7 @@ type NewVersionDto = z.infer<typeof NewVersionDto>;
 
 const ErpItemsQuery = zPaging.extend({
   priceList: z.string().trim().min(1).optional(),
-  /** A group's key, or NO_PRICE_LIST_GROUP. */
+  /** A group's key (`ErpPriceListSummary.group.key`). */
   group: z.string().trim().min(1).optional(),
   /** Only the price in effect on this date for each price list + item + U/M. Omit for every version. */
   asOf: z.preprocess((v) => (v === '' ? undefined : v), zIsoDate.optional()),
@@ -158,7 +157,7 @@ export class RatesService {
   async listErpPriceLists(): Promise<ErpPriceListSummary[]> {
     const rows = await this.prisma.erpPriceListItem.groupBy({ by: ['priceList'], _count: { _all: true }, _max: { effectiveFrom: true }, orderBy: { priceList: 'asc' } });
     const groups = priceListGroups(rows.map((r) => r.priceList));
-    return rows.map((r) => ({ name: r.priceList, group: groups.get(r.priceList) ?? null, rowCount: r._count._all, latestEffectiveFrom: isoDate(r._max.effectiveFrom!) }));
+    return rows.map((r) => ({ name: r.priceList, group: groups.get(r.priceList)!, rowCount: r._count._all, latestEffectiveFrom: isoDate(r._max.effectiveFrom!) }));
   }
 
   async listErpPriceListItems(q: ErpItemsQuery): Promise<Paged<ErpPriceListItemView>> {
@@ -187,7 +186,7 @@ export class RatesService {
     const rows = await this.prisma.erpPriceListItem.groupBy({ by: ['priceList'] });
     const names = rows.map((r) => r.priceList);
     const groups = priceListGroups(names);
-    return names.filter((n) => (groups.get(n)?.key ?? NO_PRICE_LIST_GROUP) === key);
+    return names.filter((n) => groups.get(n)?.key === key);
   }
 
   /** Rows for the screen, with who last changed a price by hand (from the audit log). */

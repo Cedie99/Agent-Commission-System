@@ -3,13 +3,14 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import type { ColumnDef } from '@tanstack/react-table';
 import { FileSpreadsheet, Pencil, Search } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { formatPHP, NO_PRICE_LIST_GROUP, parseListPrice, priceDecimals, type ErpPriceListItemView, type ErpPriceListSummary, type PriceListGroup } from '@ocs/shared';
+import { formatPHP, parseListPrice, priceDecimals, type ErpPriceListItemView, type ErpPriceListSummary } from '@ocs/shared';
 import { ListPrice } from '@/components/app/format';
 import { fileInputClass, ImportHistory, ImportPreview, sendImportFile } from '@/components/app/import-review';
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader, Select } from '@/components/ui/primitives';
+import { SearchSelect, type SearchOption } from '@/components/ui/search-select';
+import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader } from '@/components/ui/primitives';
 import { api, type Paged } from '@/lib/api';
 import { can } from '@/lib/auth';
 import { cn, fmtDate, fmtDateTime, todayIso } from '@/lib/utils';
@@ -118,17 +119,28 @@ interface Filters {
   q: string;
   asOf: string;
 }
-const groupKey = (l: ErpPriceListSummary) => l.group?.key ?? NO_PRICE_LIST_GROUP;
+const plural = (n: number, word: string) => `${n.toLocaleString('en-PH')} ${word}${n === 1 ? '' : 's'}`;
 
-/** The groups to pick from, by name, each with how many price lists it has; lists in no group come last. */
-function groupOptions(lists: ErpPriceListSummary[]): (PriceListGroup & { count: number })[] {
-  const found = new Map<string, PriceListGroup & { count: number }>();
+const VERSIONS = 'Product lines and lists in several versions';
+const OTHERS = 'Other price lists';
+
+/** The groups to pick from: product lines first, then the other lists, each by name with its price lists under it (searched too). */
+function groupOptions(lists: ErpPriceListSummary[]): SearchOption[] {
+  const found = new Map<string, { label: string; productLine: boolean; names: string[] }>();
   for (const l of lists) {
-    const key = groupKey(l);
-    const g = found.get(key) ?? { key, label: l.group?.label ?? 'Other price lists', count: 0 };
-    found.set(key, { ...g, count: g.count + 1 });
+    const g = found.get(l.group.key) ?? { label: l.group.label, productLine: l.group.productLine, names: [] };
+    found.set(l.group.key, { ...g, names: [...g.names, l.name] });
   }
-  return [...found.values()].sort((a, b) => Number(a.key === NO_PRICE_LIST_GROUP) - Number(b.key === NO_PRICE_LIST_GROUP) || a.label.localeCompare(b.label));
+  return [...found]
+    .map(([key, g]) => ({
+      value: key,
+      label: g.label,
+      section: g.productLine ? VERSIONS : OTHERS,
+      note: plural(g.names.length, 'list'),
+      // A group of one list named like the group needs no list under it.
+      detail: g.names.length === 1 && g.names[0] === g.label ? undefined : g.names.join(' · '),
+    }))
+    .sort((a, b) => Number(b.section === VERSIONS) - Number(a.section === VERSIONS) || a.label.localeCompare(b.label));
 }
 
 const startFilters = (): Filters => ({ group: '', priceList: '', q: '', asOf: todayIso() });
@@ -145,7 +157,13 @@ function SavedPrices() {
   const lists = useQuery({ queryKey: ['erp-price-lists'], queryFn: () => api<ErpPriceListSummary[]>('/rates/erp-price-lists') });
   const groups = useMemo(() => groupOptions(lists.data ?? []), [lists.data]);
   // Choosing a group leaves only its lists to pick from.
-  const listsShown = (lists.data ?? []).filter((l) => !draft.group || groupKey(l) === draft.group);
+  const listsShown = useMemo<SearchOption[]>(
+    () =>
+      (lists.data ?? [])
+        .filter((l) => !draft.group || l.group.key === draft.group)
+        .map((l) => ({ value: l.name, label: l.name, note: plural(l.rowCount, 'price') })),
+    [lists.data, draft.group],
+  );
   const params = new URLSearchParams({ page: String(page), pageSize: '100' });
   if (applied.group) params.set('group', applied.group);
   if (applied.priceList) params.set('priceList', applied.priceList);
@@ -225,8 +243,12 @@ function SavedPrices() {
               <b className="text-foreground">Search:</b> type part of an item number, description or price list name (several words find prices that match all of them), then click Search or press Enter.
             </li>
             <li>
-              <b className="text-foreground">Group:</b> shows every price list of one product line or customer, such as all PLATINUM lists (dealer, distributor, SRP, DRO…). Groups are read from the
-              price list names; a list with no other versions is under Other price lists.
+              <b className="text-foreground">Group:</b> every price list is in a group: a product line, such as all PLATINUM lists (dealer, distributor, SRP, DRO…), or a customer's list with its
+              DRO copy. Product lines come first. Each group's price lists are listed under its name. Groups are read from the price list names.
+            </li>
+            <li>
+              <b className="text-foreground">Group and Price list boxes:</b> click one and type to find a group or a price list by any part of its name, then pick it. After you pick a group,
+              Price list shows only that group's lists.
             </li>
             {canEdit && (
               <li>
@@ -247,24 +269,24 @@ function SavedPrices() {
             <Input value={draft.q} onChange={(e) => set({ q: e.target.value })} placeholder="Item number, description or price list" aria-label="Search price lists" maxLength={200} />
           </Field>
           <Field label="Group">
-            <Select value={draft.group} onChange={(e) => set({ group: e.target.value, priceList: '' })} aria-label="Group">
-              <option value="">All groups</option>
-              {groups.map((g) => (
-                <option key={g.key} value={g.key}>
-                  {g.label} ({g.count})
-                </option>
-              ))}
-            </Select>
+            <SearchSelect
+              label="Group"
+              value={draft.group}
+              onChange={(group) => set({ group, priceList: '' })}
+              options={groups}
+              allLabel={`All groups (${groups.length})`}
+              searchPlaceholder="Search groups or price lists…"
+            />
           </Field>
           <Field label="Price list">
-            <Select value={draft.priceList} onChange={(e) => set({ priceList: e.target.value })} aria-label="Price list">
-              <option value="">All price lists ({listsShown.length})</option>
-              {listsShown.map((l) => (
-                <option key={l.name} value={l.name}>
-                  {l.name}
-                </option>
-              ))}
-            </Select>
+            <SearchSelect
+              label="Price list"
+              value={draft.priceList}
+              onChange={(priceList) => set({ priceList })}
+              options={listsShown}
+              allLabel={`All price lists (${listsShown.length})`}
+              searchPlaceholder="Search price lists…"
+            />
           </Field>
           <Field label="Prices on" hint="The price in effect on this date. Clear it to see every version.">
             <Input type="date" value={draft.asOf} onChange={(e) => set({ asOf: e.target.value })} aria-label="Prices on" />

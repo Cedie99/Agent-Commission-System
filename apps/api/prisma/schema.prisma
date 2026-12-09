@@ -154,6 +154,9 @@ enum ExceptionStatus {
 model User {
   id           String     @id @default(uuid()) @db.Uuid
   email        String     @unique
+  /// The person's name, printed as "Prepared by" on the files they download. Optional: without it, the linked person's
+  /// name is used; with neither, Prepared by is left blank (never the email).
+  name         String?
   passwordHash String
   isActive     Boolean    @default(true)
   personId     String?    @unique @db.Uuid

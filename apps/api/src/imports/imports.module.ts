@@ -60,6 +60,7 @@ import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
 import { dateFromIso, isoDate, toPrisma, toPrismaOrNull } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
+import { sendXlsx } from '../common/xlsx';
 import { ZodPipe } from '../common/zod.pipe';
 import { JobsService, QUEUES } from '../jobs/jobs.service';
 import {
@@ -685,12 +686,6 @@ export class ImportsService implements OnModuleInit {
     };
   }
 }
-
-const sendXlsx = (res: Response, fileName: string, buffer: Buffer) => {
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', `attachment; filename="${fileName.replace(/"/g, '')}"`);
-  res.send(buffer);
-};
 
 @Controller('imports')
 export class ImportsController {

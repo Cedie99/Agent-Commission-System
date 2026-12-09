@@ -5,6 +5,7 @@ import bcrypt from 'bcryptjs';
 import { CurrentUser, Public, type JwtPayload, type RequestUser } from '../common/auth';
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
+import { accountName } from '../users/rules';
 
 @Injectable()
 export class AuthService {
@@ -21,16 +22,16 @@ export class AuthService {
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     const roles = user.roles.map((r) => r.roleCode as RoleCode);
     const payload: JwtPayload = { sub: user.id, email: user.email, roles, personId: user.personId };
-    return { accessToken: await this.jwt.signAsync(payload), user: this.view(user.id, user.email, roles, user.personId, user.person?.fullName) };
+    return { accessToken: await this.jwt.signAsync(payload), user: this.view(user.id, user.email, roles, user.personId, accountName(user) ?? user.email) };
   }
 
   async me(u: RequestUser): Promise<AuthUser> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: u.id }, include: { person: true } });
-    return this.view(user.id, user.email, u.roles, user.personId, user.person?.fullName);
+    return this.view(user.id, user.email, u.roles, user.personId, accountName(user) ?? user.email);
   }
 
-  private view(id: string, email: string, roles: RoleCode[], personId: string | null, name?: string): AuthUser {
-    return { id, email, roles, personId, displayName: name ?? email };
+  private view(id: string, email: string, roles: RoleCode[], personId: string | null, displayName: string): AuthUser {
+    return { id, email, roles, personId, displayName };
   }
 }
 

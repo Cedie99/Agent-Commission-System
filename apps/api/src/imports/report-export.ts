@@ -7,18 +7,11 @@
 import { REPORT_HEADERS, type ReportAgent, type ReportCells } from '@ocs/shared';
 import ExcelJS from 'exceljs';
 import { dateFromIso } from '../common/convert';
+import { ACCOUNTING, DATE, excelNumber } from '../common/xlsx';
 
-const ACCOUNTING = '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)';
-const DATE = 'mm-dd-yy';
 const FONT: Partial<ExcelJS.Font> = { name: 'Arial', size: 10 };
 /** Column widths of Finance's JUNE 2026 sheet. */
 const WIDTHS = [10.14, 14.29, 71.57, 13.14, 79.14, 10.29, 17.71, 17.71, 12.86, 12.86, 15.14, 10.14, 13.71, 22.29, 19.14, 44, 5.71, 47.86, 44];
-
-/**
- * The one place report values leave Decimal: an Excel number cell IS a double, so the decimal string
- * is handed over as one at the very last step (the inverse of D.fromExcel on the way in).
- */
-const excelNumber = (decimalString: string): number => Number(decimalString);
 
 export async function reportWorkbook(sheetName: string, rows: ReportCells[], agents: ReportAgent[]): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();

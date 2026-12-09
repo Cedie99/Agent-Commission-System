@@ -189,6 +189,21 @@ month of a deposit collection upload: one line per report line (excluded lines l
   isn't paid. A blank code with commission owed holds the line.
 - Each payout is rounded to centavos; the line total is their sum. **A line with an exception pays nothing**: customer
   not in the list or incomplete, no liters, no SRP (except RM), no rate, unknown or inactive TPF / SC, no payee.
+- **Download Excel** (top right of the page) saves the upload and month shown as an .xlsx with two sheets, like the
+  page's tabs: **By agent code** (each code's total by commission type, then the month's total) and **Lines** (every
+  line with each code's commission, and why a line is on hold). Values, not formulas. **Download PDF** beside it saves
+  the same month to print or send: the totals by role and by agent code, then every line in fewer columns (each code
+  with its amount under it). Each agent code's lines panel (click the code) has its own **Excel** and **PDF**: only the
+  lines that pay that code (as that role), its share of each by commission type, and its total, ready to send to them.
+  Every file leaves out the days to collect, because they reveal the grace period and a file is easily passed on; the
+  term is there. Every file ends with **Prepared by** and **Approved by**, each with a line to sign (signature over
+  printed name) and a date: under the table on each Excel sheet, and at the end of each PDF. Prepared by has the name
+  of the account that downloaded the file printed on its line (the Name an Admin gives the account on the Users page;
+  without one, the linked person's name; never the email: with no name, the line is left blank to write on). Approved
+  by is left blank for the approver to sign and write their name. The dates are left to fill in when signing. The PDFs
+  say when they were prepared: the worksheet is computed when read, so later data changes aren't in a file already
+  saved. Paying out (by Finance's payout schedule) isn't built yet: this is the month as
+  computed.
 
 Checked against Finance's sheet (4,078 rows, 2026-12-02), matching each row to the uploaded June and October reports:
 rules, term, liters, SRP, customer channel / structure and total sales agree; on rows Finance didn't edit by hand and

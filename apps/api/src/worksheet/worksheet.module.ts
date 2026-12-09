@@ -10,7 +10,7 @@
  * CONFIDENTIAL: lines carry actualDays (reveals the grace period). commission:* is Finance and Admin only.
  */
 import { Prisma } from '@prisma/client';
-import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, Module, Patch, Query } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, Module, NotFoundException, Patch, Query, Res } from '@nestjs/common';
 import {
   CHANNELS,
   CommissionRules,
@@ -23,7 +23,9 @@ import {
   SetWorksheetInputsDto,
   summarizeWorksheet,
   WORKBOOK_COMMISSION_RULES,
+  WorksheetExportQuery,
   WorksheetQuery,
+  reportSheetName,
   type Channel,
   type WorksheetContext,
   type WorksheetCustomer,
@@ -31,11 +33,17 @@ import {
   type WorksheetTerms,
   type WorksheetView,
 } from '@ocs/shared';
+import type { Response } from 'express';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
 import { isoDate, toD, wire } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
+import { sendPdf } from '../common/pdf';
+import { sendXlsx } from '../common/xlsx';
 import { ZodPipe } from '../common/zod.pipe';
+import { accountName } from '../users/rules';
+import { agentFileName, agentWorkbook, worksheetFileName, worksheetWorkbook, type FileFormat } from './worksheet-export';
+import { agentPdf, worksheetPdf } from './worksheet-pdf';
 
 /** The version in force on `date`: the latest on or before it, else the earliest. `sorted` is oldest first. */
 function inForce<T extends { effectiveFrom: Date }>(sorted: readonly T[], date: string): T | null {
@@ -212,6 +220,24 @@ export class WorksheetService {
     };
   }
 
+  /**
+   * The upload and month asked for (the page's) as an Excel or PDF file, or only one agent code's lines and total
+   * when `role` and `code` are given: see worksheet-export.ts and worksheet-pdf.ts. "Prepared by" carries the name of
+   * the account downloading it (accountName: its name, else its linked person's); with neither, the line is left blank
+   * (never the email).
+   */
+  async exportFile(q: WorksheetExportQuery, format: FileFormat, user: RequestUser): Promise<{ fileName: string; buffer: Buffer }> {
+    const [v, account] = await Promise.all([this.view(q), this.prisma.user.findUnique({ where: { id: user.id }, include: { person: true } })]);
+    if (!v.month) throw new NotFoundException('There are no commission worksheet lines to download');
+    const by = (account && accountName(account)) ?? undefined;
+    if (q.role && q.code) {
+      const p = v.summary.payees.find((x) => x.role === q.role && x.code === q.code);
+      if (!p) throw new NotFoundException(`${q.code} isn't paid as ${q.role} in ${reportSheetName(v.month)}`);
+      return { fileName: agentFileName(v.month, p, format), buffer: format === 'pdf' ? await agentPdf(v, p, by) : await agentWorkbook(v, p, by) };
+    }
+    return { fileName: worksheetFileName(v.month, format), buffer: format === 'pdf' ? await worksheetPdf(v, by) : await worksheetWorkbook(v, by) };
+  }
+
   private async options(): Promise<WorksheetView['options']> {
     const [tpfs, scs] = await Promise.all([
       this.prisma.tpfAgreement.findMany({ where: { active: true }, orderBy: { tpfNo: 'asc' } }),
@@ -278,6 +304,22 @@ export class WorksheetController {
   @RequirePermission('commission:read')
   view(@Query(new ZodPipe(WorksheetQuery)) q: WorksheetQuery) {
     return this.svc.view(q);
+  }
+
+  /** Download Excel (the month, or one agent code with role + code): Finance and Admin only, like the worksheet. */
+  @Get('export.xlsx')
+  @RequirePermission('commission:read')
+  async exportXlsx(@Query(new ZodPipe(WorksheetExportQuery)) q: WorksheetExportQuery, @CurrentUser() u: RequestUser, @Res() res: Response) {
+    const { fileName, buffer } = await this.svc.exportFile(q, 'xlsx', u);
+    sendXlsx(res, fileName, buffer);
+  }
+
+  /** Download PDF (the month, or one agent code with role + code): Finance and Admin only, like the worksheet. */
+  @Get('export.pdf')
+  @RequirePermission('commission:read')
+  async exportPdf(@Query(new ZodPipe(WorksheetExportQuery)) q: WorksheetExportQuery, @CurrentUser() u: RequestUser, @Res() res: Response) {
+    const { fileName, buffer } = await this.svc.exportFile(q, 'pdf', u);
+    sendPdf(res, fileName, buffer);
   }
 
   @Patch('lines')

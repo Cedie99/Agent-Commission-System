@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { AlertTriangle, Coins, Search, Users } from 'lucide-react';
+import { AlertTriangle, Coins, Download, FileText, Search, Users } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   COMMISSION_CODE_LABELS,
@@ -19,6 +19,7 @@ import {
   type DiscountKey,
   type SetWorksheetInputsDto,
   type WorksheetLine,
+  type WorksheetPayeeRole,
   type WorksheetPayeeTotal,
   type WorksheetView,
 } from '@ocs/shared';
@@ -29,7 +30,7 @@ import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
 import { Sheet } from '@/components/ui/dialog';
 import { Alert, Badge, Input, PageHeader, Select } from '@/components/ui/primitives';
-import { api } from '@/lib/api';
+import { api, download } from '@/lib/api';
 import { can } from '@/lib/auth';
 import { fmtDate, fmtDateTime, monthLabel, plural } from '@/lib/utils';
 
@@ -40,6 +41,25 @@ type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual' | 'cm';
 const hasCm = (l: WorksheetLine) => (l.creditMemos?.length ?? 0) > 0;
 const DISCOUNT_LABELS: Record<DiscountKey, string> = { DR_ONLY: 'DR ONLY (6%)', PREPAID: 'PREPAID (3%)', MOQ: 'MOQ (1.5%)', FCL: 'FCL (1.5%)', REGULAR_FCL: 'REGULAR FCL (3%)' };
 const ROLE_LABELS = { AS: 'Account Specialist', SS: 'Sales Specialist', SM: 'Sales Manager', TP: 'Third party (TP)', SC: 'Special commission' } as const;
+
+/** What a Download button asks for: the month, or one agent code's lines and total (payee). */
+interface FileRequest {
+  format: 'xlsx' | 'pdf';
+  batchId: string;
+  month: string;
+  payee?: { role: WorksheetPayeeRole; code: string };
+}
+
+/** Download Excel / PDF. The API names the file; it never has the days to collect. */
+function useWorksheetFile() {
+  return useMutation({
+    mutationFn: ({ format, batchId, month, payee }: FileRequest) => {
+      const q = new URLSearchParams({ batchId, month, ...(payee ? { role: payee.role, code: payee.code } : {}) });
+      const name = payee ? `COMMISSION ${month} - ${payee.code} (${payee.role}).${format}` : `COMMISSION WORKSHEET ${month}.${format}`;
+      return download(`/commission-worksheet/export.${format}?${q}`, name);
+    },
+  });
+}
 
 function WorksheetPage() {
   const canWrite = can('commission:write');
@@ -55,6 +75,11 @@ function WorksheetPage() {
     placeholderData: keepPreviousData,
   });
   const v = ws.data;
+  // Download Excel / PDF: the upload and month shown (totals by agent code, then every line).
+  const file = useWorksheetFile();
+  const save = (format: FileRequest['format']) => v?.batch && v.month && file.mutate({ format, batchId: v.batch.id, month: v.month });
+  const saving = (format: FileRequest['format']) => file.isPending && file.variables.format === format;
+  const cantSave = !v?.batch || !v.month || v.summary.lines === 0 || file.isPending || ws.isFetching;
 
   return (
     <>
@@ -66,7 +91,10 @@ function WorksheetPage() {
             <Link to="/master-data" className="underline">
               commission master data
             </Link>
-            . Each line uses the customer, pricelist and rules in force on its invoice date. Commission is totalled by agent code.
+            . Each line uses the customer, pricelist and rules in force on its invoice date. Commission is totalled by agent code.{' '}
+            <b className="text-foreground">Download Excel</b> or <b className="text-foreground">Download PDF</b> saves the month shown: the totals by
+            agent code and every line, without the days to collect. It ends with lines to sign: Prepared by, with the name on your
+            account (an Admin sets it on the Users page; without one the line is blank), and Approved by. To save one agent code's lines, click the agent code.
           </>
         }
         actions={
@@ -94,11 +122,34 @@ function WorksheetPage() {
                   </option>
                 ))}
               </Select>
+              <Button
+                variant="outline"
+                onClick={() => save('xlsx')}
+                disabled={cantSave}
+                title="Save this month as an Excel file: a sheet of totals by agent code and a sheet of every line"
+              >
+                <Download />
+                {saving('xlsx') ? 'Preparing…' : 'Download Excel'}
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => save('pdf')}
+                disabled={cantSave}
+                title="Save this month as a PDF to print or send: the totals by agent code, then every line"
+              >
+                <FileText />
+                {saving('pdf') ? 'Preparing…' : 'Download PDF'}
+              </Button>
             </>
           ) : null
         }
       />
       {ws.error && <Alert>{ws.error.message}</Alert>}
+      {file.error && (
+        <Alert>
+          Couldn’t download the {file.variables?.format === 'pdf' ? 'PDF' : 'Excel'} file: {file.error.message}
+        </Alert>
+      )}
       {v && !v.batch && (
         <Alert tone="info">
           No deposit collection report yet. Upload ERIC6's report on the{' '}
@@ -267,7 +318,7 @@ function AgentsTable({ view }: { view: WorksheetView }) {
             ['SC', 'SC'],
           ]}
         />
-        <span className="ml-auto text-xs text-muted-foreground">Click an agent to see the lines behind the amount.</span>
+        <span className="ml-auto text-xs text-muted-foreground">Click an agent code to see the lines behind the amount and save them as Excel or PDF.</span>
       </div>
       <DataTable columns={cols} data={rows} onRowClick={setOpen} empty="Nobody is paid this month." />
       {open && <AgentLines payee={open} view={view} onClose={() => setOpen(null)} />}
@@ -294,6 +345,11 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
     { header: 'Total', id: 'a', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.amount} className="font-semibold" /> },
   ];
   const open = view.lines.find((l) => l.id === openId) ?? null;
+  // This agent code's lines and total, as Excel or PDF (e.g. to send to them).
+  const file = useWorksheetFile();
+  const save = (format: FileRequest['format']) =>
+    view.batch && view.month && file.mutate({ format, batchId: view.batch.id, month: view.month, payee: { role: payee.role, code: payee.code } });
+  const saving = (format: FileRequest['format']) => file.isPending && file.variables.format === format;
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()} title={`${payee.code} · ${ROLE_LABELS[payee.role]}`} description={`${plural(lines.length, 'line')} · ${monthLabel(view.month ?? '')}`} width="max-w-4xl">
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
@@ -303,7 +359,27 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
         <span className="text-muted-foreground">
           <Breakdown parts={Object.fromEntries(ROLE_COMPONENTS[payee.role].map((c) => [c, payee.components[c] ?? '0.00'])) as ComponentAmounts} />
         </span>
+        <span className="ml-auto flex gap-1.5">
+          <Button size="sm" variant="outline" onClick={() => save('xlsx')} disabled={file.isPending} title={`Save ${payee.code}'s lines and total as an Excel file`}>
+            <Download />
+            {saving('xlsx') ? 'Preparing…' : 'Excel'}
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => save('pdf')} disabled={file.isPending} title={`Save ${payee.code}'s lines and total as a PDF, to print or send`}>
+            <FileText />
+            {saving('pdf') ? 'Preparing…' : 'PDF'}
+          </Button>
+        </span>
       </div>
+      <p className="mb-2 text-xs text-muted-foreground">
+        <b className="text-foreground">Excel</b> or <b className="text-foreground">PDF</b> saves only {payee.code}'s lines and total for{' '}
+        {monthLabel(view.month ?? '')}, without the days to collect, so you can print it or send it to them. It ends with lines to
+        sign: Prepared by, with your account's name on it, and Approved by.
+      </p>
+      {file.error && (
+        <Alert className="mb-2">
+          Couldn’t download the {file.variables?.format === 'pdf' ? 'PDF' : 'Excel'} file: {file.error.message}
+        </Alert>
+      )}
       <DataTable columns={cols} data={lines} onRowClick={(r) => setOpenId(r.line.id)} maxHeight="calc(100vh - 200px)" />
       {open && <LineDetail line={open} view={view} onClose={() => setOpenId(null)} />}
     </Sheet>
