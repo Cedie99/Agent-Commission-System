@@ -457,7 +457,7 @@ model CollectionReportLine {
   scCode             String?
   /// Finance's manual columns on the worksheet; null = automatic (see WorksheetOverrides in commission-worksheet.ts).
   creditApproved     Boolean?
-  /// Discount flags set by hand: { DR_ONLY?: boolean, PREPAID?: boolean, MOQ?: boolean, FCL?: boolean, REGULAR_FCL?: boolean }.
+  /// Discount flags set by hand: { DR_ONLY?: boolean, PREPAID?: boolean, FCL?: boolean, REGULAR_FCL?: boolean }.
   discountOverrides  Json?
   /// SRP per liter typed by Finance (a MEMO deal), instead of the pricelist's.
   srpOverride        Decimal?    @db.Decimal(18, 4)

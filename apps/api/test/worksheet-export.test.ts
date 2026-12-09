@@ -55,6 +55,8 @@ const view: WorksheetView = {
   options: { tpfs: [], scs: [] },
   payouts: [],
   register: { paidElsewhereLines: 0, changedSincePaidLines: 0, possiblyPaidLines: 0 },
+  // An invented name: AGENT A is in People, the other codes aren't.
+  agentNames: { 'AGENT A': 'Juana Example' },
 };
 
 /** An invented name, as the downloading account would have it. */
@@ -92,7 +94,7 @@ describe('commission worksheet Excel file', () => {
   it('totals each agent code, then the month, and the totals add up', async () => {
     const { rows } = await read();
     const [header, ...body] = rows(AGENTS_SHEET);
-    expect(header!.slice(0, 3)).toEqual(['Agent code', 'Paid as', 'Lines']);
+    expect(header!.slice(0, 4)).toEqual(['Agent code', 'Name', 'Paid as', 'Lines']);
     expect(header!.at(-1)).toBe('Total');
 
     const payees = view.summary.payees;
@@ -100,7 +102,8 @@ describe('commission worksheet Excel file', () => {
     expect(body).toHaveLength(payees.length + 1);
     body.slice(0, -1).forEach((r, i) => {
       expect(r[0]).toBe(payees[i]!.code);
-      expect(r[2]).toBe(payees[i]!.lines);
+      expect(r[1] ?? null).toBe(payees[i]!.code === 'AGENT A' ? 'Juana Example' : null); // the name, when People has it
+      expect(r[3]).toBe(payees[i]!.lines);
       expect(r.at(-1)).toBe(Number(payees[i]!.amount));
     });
     const total = body.at(-1)!;
@@ -120,6 +123,7 @@ describe('commission worksheet Excel file', () => {
     expect(first[col('Invoice no.')]).toBe('ORX000000001');
     expect(first[col('Liters')]).toBe(100);
     expect(first[col('AS')]).toBe('AGENT A');
+    expect(first[col('AS name')]).toBe('Juana Example');
     expect(first[col('AS commission')]).toBe(Number(lines[0]!.as.payout));
     expect(first[col('Total commission')]).toBe(Number(lines[0]!.total));
     expect(first[col('On hold (pays nothing)')] ?? null).toBeNull(); // an empty cell
@@ -172,7 +176,9 @@ describe('one agent code’s Excel file', () => {
     expect(mine.map((m) => m.line.id)).toEqual(['a', 'b']); // the held line pays nobody
     const { wb, rows, below } = await read(await agentWorkbook(view, agent, PREPARER));
     expect(wb.worksheets.map((w) => w.name)).toEqual(['AGENT A (AS)']);
-    const [header, ...body] = rows('AGENT A (AS)');
+    const [title, who, header, ...body] = rows('AGENT A (AS)');
+    expect(title![0]).toBe('COMMISSION JUNE 2026');
+    expect(who![0]).toBe('AGENT A · Juana Example · Account Specialist (AS)');
     const col = (name: string) => header!.indexOf(name);
     // Only the AS commission types, not SS / SM / TP / SC.
     expect(header).toContain('Volume commission');
@@ -214,7 +220,8 @@ describe('commission worksheet PDF', () => {
     expect(all.some((t) => t.includes('June 2026'))).toBe(true);
     expect(all.some((t) => t.includes('Prepared Dec 7, 2026, 2:00 PM'))).toBe(true); // Manila time
     const [agents, lines] = tableHeaders(def);
-    expect(agents!.slice(0, 3)).toEqual(['Agent code', 'Paid as', 'Lines']);
+    expect(agents!.slice(0, 4)).toEqual(['Agent code', 'Name', 'Paid as', 'Lines']);
+    expect(all).toContain('Juana Example');
     expect(lines).toContain('Term');
     for (const h of [...agents!, ...lines!]) expect(h).not.toMatch(/day|grace/i);
     expect(all.some((t) => /grace/i.test(t))).toBe(false);
@@ -231,7 +238,7 @@ describe('commission worksheet PDF', () => {
   it('for one agent code lists only the lines that pay it', () => {
     const def = agentPdfDefinition(view, agent, { at, by: PREPARER });
     const all = texts(def);
-    expect(all).toContain('Commission · AGENT A');
+    expect(all).toContain('Commission · AGENT A · Juana Example');
     expect(all).toContain('ORX000000002');
     expect(all).not.toContain('ORX000000003'); // the held line
     const [lines] = tableHeaders(def);

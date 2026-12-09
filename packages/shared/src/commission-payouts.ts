@@ -309,6 +309,8 @@ export interface WeeklyView {
   heldLines: number;
   /** Weekly batches already locked for this week. */
   batches: PayoutBatch[];
+  /** Agent code → the name of the person in People with that code or alias. */
+  agentNames: Record<string, string>;
 }
 
 /** The unpaid AS commission of lines collected from `from` to the week's Sunday, by Account Specialist. */
@@ -332,6 +334,50 @@ export function weeklyPayees(lines: readonly WorksheetLine[], week: WeekPeriod, 
     .map(([code, t]) => ({ code, lines: t.lines.size, thisWeek: t.thisWeek.toFixed(2), earlier: t.earlier.toFixed(2), total: t.thisWeek.plus(t.earlier).toFixed(2) }))
     .sort((a, b) => D(b.total).comparedTo(D(a.total)) || a.code.localeCompare(b.code));
   return { payees, heldLines: held };
+}
+
+/** The weekly AS commission as a file (Weekly (AS) tab → Download Excel / PDF; with `code`, one Account Specialist). */
+export const WeeklyExportQuery = WeeklyQuery.extend({ code: z.string().trim().min(1).max(120).optional() });
+export type WeeklyExportQuery = z.infer<typeof WeeklyExportQuery>;
+
+/** One AS share of a line in a weekly file: to pay, or already paid by a batch. */
+export interface WeeklyFileRow {
+  line: WorksheetLine;
+  payout: WorksheetPayout;
+}
+/** An Account Specialist's block in a weekly file. Decimal strings, 2 dp. */
+export interface WeeklyFileAgent {
+  code: string;
+  rows: WeeklyFileRow[];
+  toPay: string;
+  paid: string;
+  total: string;
+}
+
+/**
+ * The weekly file's blocks: each Account Specialist's AS shares of lines collected from `from` to the week's Sunday,
+ * to pay and already paid (marked by `payout.paid`), by code, then by collection date and invoice. Lines on hold pay
+ * nothing, so they aren't in it. With `code`, only that Account Specialist.
+ */
+export function weeklyFileAgents(lines: readonly WorksheetLine[], week: WeekPeriod, from: string, code?: string): WeeklyFileAgent[] {
+  const by = new Map<string, WeeklyFileRow[]>();
+  for (const line of lines) {
+    if (line.collectionDate < from || line.collectionDate > week.end) continue;
+    const payout = line.payouts.find((p) => p.role === 'AS');
+    if (!payout || !D(payout.amount).gt(0) || (code && payout.code !== code)) continue;
+    (by.get(payout.code) ?? by.set(payout.code, []).get(payout.code)!).push({ line, payout });
+  }
+  const order = (a: WeeklyFileRow, b: WeeklyFileRow) =>
+    a.line.collectionDate < b.line.collectionDate ? -1 : a.line.collectionDate > b.line.collectionDate ? 1 : a.line.invoiceNo.localeCompare(b.line.invoiceNo);
+  return [...by.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([c, rows]) => {
+      rows.sort(order);
+      const add = (paid: boolean) => sum(rows.filter((r) => !!r.payout.paid === paid).map((r) => D(r.payout.amount)));
+      const toPay = add(false);
+      const paid = add(true);
+      return { code: c, rows, toPay: toPay.toFixed(2), paid: paid.toFixed(2), total: toPay.plus(paid).toFixed(2) };
+    });
 }
 
 /** What a paid share keeps of its line, for the weekly commission sheet (Finance's WEEKLY COMMISSION layout). */

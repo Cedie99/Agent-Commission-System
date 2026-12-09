@@ -16,6 +16,7 @@ import {
   CHANNELS,
   CommissionRules,
   computeWorksheetLine,
+  agentCode,
   invoiceLineKey,
   nameKey,
   monthPayoutStatus,
@@ -89,7 +90,7 @@ export class WorksheetService {
     const uploads = await this.uploads();
     const batch = q.batchId ? (uploads.find((u) => u.id === q.batchId) ?? null) : (uploads[0] ?? null);
     if (q.batchId && !batch) throw new BadRequestException('That upload has no deposit collection report lines');
-    const empty = { setup: { customers: 0, pricelists: 0, ruleVersions: 0 }, lines: [], summary: summarizeWorksheet([]), payouts: [], register: registerCounts([]) };
+    const empty = { setup: { customers: 0, pricelists: 0, ruleVersions: 0 }, lines: [], summary: summarizeWorksheet([]), payouts: [], register: registerCounts([]), agentNames: {} };
     const options = await this.options();
     if (!batch) return { uploads, batch: null, months: [], month: null, options, ...empty };
 
@@ -106,6 +107,7 @@ export class WorksheetService {
     const { computed, pricelists, ruleVersions } = await this.computeLines(rows);
     const lines = await this.withRegister(batch.id, computed, () => month);
     const payouts = await payoutBatchViews(this.prisma, await this.prisma.commissionPayout.findMany({ where: { OR: [{ month }, { shares: { some: { month } } }] }, orderBy: { lockedAt: 'desc' }, include: PAYOUT_INCLUDE }));
+    const summary = summarizeWorksheet(lines);
 
     return {
       uploads,
@@ -114,9 +116,10 @@ export class WorksheetService {
       month,
       setup: { customers: await this.prisma.customerAccount.count(), pricelists, ruleVersions },
       lines,
-      summary: summarizeWorksheet(lines),
+      summary,
       payouts,
       register: registerCounts(lines),
+      agentNames: await this.agentNames(lines.flatMap((l) => [l.asCode, l.ssCode, l.smCode, l.tp.code, l.sc.code, ...l.payouts.map((p) => p.code)]).filter((c): c is string => !!c)),
       options,
     };
   }
@@ -205,6 +208,21 @@ export class WorksheetService {
    * The lines of an upload collected (OR/CR date) from `from` to `to`, every month, computed with the payout register
    * applied (a weekly payout). Lines on hold owe nothing.
    */
+  /**
+   * Agent code → name: the person in People whose code or one of whose aliases is that code (agent codes are Finance's
+   * names for people; a People record is optional, so a code may have no name).
+   */
+  async agentNames(codes: Iterable<string>): Promise<Record<string, string>> {
+    const wanted = new Set([...codes].map(agentCode));
+    if (!wanted.size) return {};
+    const out: Record<string, string> = {};
+    const people = await this.prisma.person.findMany({ select: { code: true, fullName: true, aliases: true }, orderBy: { code: 'asc' } });
+    // A person's own code wins over another person's alias.
+    for (const pass of [(p: (typeof people)[number]) => [p.code], (p: (typeof people)[number]) => p.aliases])
+      for (const p of people) for (const c of pass(p).map(agentCode)) if (wanted.has(c) && !(c in out)) out[c] = p.fullName;
+    return out;
+  }
+
   async linesCollected(batchId: string, from: string, to: string): Promise<WorksheetLine[]> {
     const rows = await this.prisma.collectionReportLine.findMany({ where: { batchId, excluded: false, orDate: { gte: dateFromIso(from), lte: dateFromIso(to) } } });
     if (!rows.length) return [];

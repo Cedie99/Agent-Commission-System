@@ -111,7 +111,7 @@ Rules, following the workbook's own lookups:
    import. A version created in the app has no upload, so deleting an upload never removes it; items changed in an
    imported version go when that upload is deleted. Every change is in the audit log.
 7. **Commission rules** (Commission rules page) are one versioned document: volume rates (Standard and
-   Non-Standard), price commission rates, SASI, AMSI, the six sales structures, the five approved discounts and
+   Non-Standard), price commission rates, SASI, AMSI, the six sales structures, the approved discounts and
    the packaging table. The seed's first version is Finance's `Commission Reference` sheet, value for value
    (including two packaging rows that look like typos: BOX (30X60ML) = 18 L and CUP (36X50G) = 0.05 L).
    A change is a new version from a date; a version is never edited. The term limits / grace period are not
@@ -159,11 +159,11 @@ month of a deposit collection upload: one line per report line (excluded lines l
 - **Term**: days from the invoice to the line's OR/CR date. Before the invoice date is PREPAID; otherwise the first
   term whose limit + grace covers it, else beyond 120 days (the workbook's TERMS table).
 - **What Finance picked by hand in the workbook**: credit approval is always YES; DR ONLY (6%) applies unless the
-  invoice number starts with "O"; PREPAID (3%) when the term is PREPAID (Finance, 2026-12-02). MOQ / FCL / REGULAR FCL
-  aren't applied (open question 36). The TPF no. and SC code are picked per line on the worksheet (one or many lines at
+  invoice number starts with "O"; PREPAID (3%) when the term is PREPAID (Finance, 2026-12-02). FCL / REGULAR FCL are NO
+  unless Finance ticks them on a line (open question 36). MOQ was dropped (commission meeting, 2026-12). The TPF no. and SC code are picked per line on the worksheet (one or many lines at
   once); a code must be in its listing.
 - **Manual columns** (any line, or many selected lines at once, audited): credit approval (NO makes the term
-  Non-Standard), any of the 5 discount flags (YES / NO, or back to automatic), an **SRP per liter** typed by Finance
+  Non-Standard), any of the 4 discount flags (YES / NO, or back to automatic), an **SRP per liter** typed by Finance
   (a MEMO deal's price, e.g. ₱110/L; it replaces the pricelist's, so a product missing from the pricelist can still be
   computed), and **no price commission** (Finance's blanked PRICE EXCESS cell, e.g. "No Overprice" MEMO deals; it also
   leaves price commission out of the AMSI base). A MEMO deal's flat ₱/L commission is an SC code.
@@ -197,6 +197,10 @@ month of a deposit collection upload: one line per report line (excluded lines l
   the same month to print or send: the totals by role and by agent code, then every line in fewer columns (each code
   with its amount under it). Each agent code's lines panel (click the code) has its own **Excel** and **PDF**: only the
   lines that pay that code (as that role), its share of each by commission type, and its total, ready to send to them.
+  **Agent names**: wherever an agent code shows (page and files), the name of the person in People with that code or
+  alias is shown with it ("JUAN · JUAN DELA CRUZ"; a Name column on By agent code, AS / SS / SM / TP / SC name columns on
+  Lines, the name under each code in the PDF, and in the title of an agent's file and of each Account Specialist's block in
+  the weekly files). A code that matches nobody shows alone ("not in People" on the page); the file names keep the code.
   Every file leaves out the days to collect, because they reveal the grace period and a file is easily passed on; the
   term is there. Every file ends with **Prepared by** and **Approved by**, each with a line to sign (signature over
   printed name) and a date: under the table on each Excel sheet, and at the end of each PDF. Prepared by has the name
@@ -267,7 +271,12 @@ being paid twice, and lets Finance pay **agent by agent**.
   grand total, Prepared by (who locked it) and Noted by. SS, RSR, SM and SC are paid monthly and TP on the 15th,
   all locked from a month of the worksheet (By agent tab). Account Specialists **can't** be locked from a month: their
   rows can't be ticked on the By agent tab and the API refuses it (`WEEKLY_PAID_ROLES`). Clicking an Account Specialist
-  on the Weekly (AS) tab lists their lines for the week (to pay, paid, on hold and why). The Payouts page is the register
+  on the Weekly (AS) tab lists their lines for the week (to pay, paid, on hold and why). *Download Excel* / *Download PDF*
+  on the tab (`GET /commission-payouts/weekly/export.xlsx|.pdf`, `worksheet/weekly-export.ts`), and *Excel* / *PDF* in an
+  Account Specialist's lines panel (with `code`), save the week before or after locking, in the same WEEKLY COMMISSION
+  layout: each Account Specialist's lines collected in the range, **to pay and already paid** (a Status column), their
+  totals, then To pay / Already paid / Grand total. Lines on hold pay nothing and aren't listed; actual days are left out.
+  They end like the worksheet files with Prepared by (the downloading account's name) and Approved by. The Payouts page is the register
   (By month, payout batches, export, reopen); nothing is locked there. The same share can't be paid by a weekly and a monthly batch: one payment per invoice line and role.
 - **Possibly paid before.** ERIC6 may show the same invoice line with different details in a later upload (customer
   renamed, quantity or amount corrected), so its key changes. If a share was paid on a line with the **same invoice no.,
@@ -326,8 +335,9 @@ that isn't in the mapping (e.g. 45 days) raises the exception `UNMAPPED_STATED_T
 **[CONFIRMED]** This matches Finance's workbook exactly: Standard/Non-Standard is a *computed* classification
 (selling price vs. SRP), and RM is hardcoded to always Non-Standard regardless of price.
 
-**[NEW]** Finance's "approved discount" isn't one flag — it's **five distinct categories**, each with its own
-percentage, that can stack: `DR ONLY (6%)`, `PREPAID (3%)`, `MOQ (1.5%)`, `FCL (1.5%)`, `REGULAR FCL (3%)`. Our
+**[NEW]** Finance's "approved discount" isn't one flag — it's **distinct categories**, each with its own
+percentage, that can stack: `DR ONLY (6%)`, `PREPAID (3%)`, `FCL (1.5%)`, `REGULAR FCL (3%)`. (The sheet
+also had `MOQ (1.5%)`; Finance dropped it in the 2026-12 commission meeting.) Our
 single `approvedStandardDiscount` boolean can't represent this. See open question 20.
 
 **[NEW]** Finance's `Pricelist` sheet carries a **separate SRP per channel** (EU/DL/DR/TB/PL/RM), each with

@@ -9,8 +9,8 @@
  *  - Term [AL–AM]: days from invoice to collection (the line's OR/CR date). Before the invoice date is
  *    PREPAID; otherwise the first term whose day limit + grace covers it, else beyond 120 days.
  *  - Discounts [S–AD]: credit approval is always YES. DR ONLY (6%) applies to invoices whose number doesn't
- *    start with "O"; PREPAID (3%) when the term is PREPAID. MOQ, FCL and REGULAR FCL aren't applied yet
- *    (open question). A discount is SRP per liter × liters × its percent (RM: none).
+ *    start with "O"; PREPAID (3%) when the term is PREPAID. FCL and REGULAR FCL are ticked by hand
+ *    (open question 36; MOQ was dropped). A discount is SRP per liter × liters × its percent (RM: none).
  *  - Total sales [Q]: the report's Official (Amount × 1.12, rounded) for OPC invoices, else its Amount, less the
  *    credit memo deduction Finance enters (Finance types TOTAL SALES net of the CM; ERIC6's CM rows don't carry it).
  *  - Pricing [AP]: RM is always Non-Standard; otherwise Standard when total sales ≥ SRP × liters − discounts.
@@ -285,11 +285,11 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
   const discounts: Record<DiscountKey, boolean> = {
     DR_ONLY: drOnlyApplies(line.invoiceNo),
     PREPAID: term === 'PREPAID',
-    MOQ: false,
     FCL: false,
     REGULAR_FCL: false,
-    ...(ov.discounts ?? {}),
   };
+  // Only the known flags: a stored flag for a dropped discount (MOQ) is ignored.
+  for (const k of DISCOUNT_KEYS) if (typeof ov.discounts?.[k] === 'boolean') discounts[k] = ov.discounts[k]!;
 
   if (!customer) raise('CUSTOMER_NOT_IN_LIST');
   else if (!customer.channel || !customer.structure || !customer.commissionType) raise('CUSTOMER_INCOMPLETE');
@@ -616,6 +616,8 @@ export interface WorksheetView {
   payouts: PayoutBatch[];
   /** Lines with a share paid from another month (not paid again here), and lines with a paid share that changed since. */
   register: { paidElsewhereLines: number; changedSincePaidLines: number; possiblyPaidLines: number };
+  /** Agent code → the name of the person in People with that code or alias (codes matching nobody are left out). */
+  agentNames: Record<string, string>;
   /** Choices for the per-line TPF no. and SC code (active ones). */
   options: {
     tpfs: { tpfNo: string; tpCode: string; amountPerLiter: string | null; type: string | null; customerName: string | null; invoiceNo: string | null }[];

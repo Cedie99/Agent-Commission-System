@@ -116,7 +116,8 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   and the master data. Pure math in `packages/shared/src/commission-worksheet.ts` (tests reproduce workbook rows);
   API `apps/api/src/worksheet`. Finance's manual columns per line (TPF no., SC code, credit approval, discount flags, SRP
   override, no price commission, less credit memo, exception resolved with a reason) are columns on `CollectionReportLine`.
-  Payees are agent codes (People records optional); "IH" is never paid.
+  Payees are agent codes (People records optional); "IH" is never paid. The page and its files show each code with the
+  name of the person in People with that code or alias (`agentNames` in the worksheet and weekly views).
   **Download Excel / Download PDF** (`GET /commission-worksheet/export.xlsx|.pdf`, `worksheet/worksheet-export.ts`,
   `worksheet/worksheet-pdf.ts`): the upload and month shown (totals by agent code, then every line); with `role` + `code`,
   only that agent code's lines and total (the Excel / PDF buttons in an agent code's lines panel). PDFs are made with
@@ -136,7 +137,9 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   paid / to pay. Account Specialists are paid **weekly**, never from a month (worksheet → Weekly (AS) tab,
   `components/app/weekly-payout.tsx`, `POST /commission-payouts/weekly`; `WEEKLY_PAID_ROLES` refuses them in a month lock):
   Monday to Sunday by collection (OR/CR) date, across months; a weekly batch keeps its week (`periodStart`/`periodEnd`)
-  and each share its line's month and a snapshot for the WEEKLY COMMISSION export. Open questions 63–67.
+  and each share its line's month and a snapshot for the WEEKLY COMMISSION export. The Weekly (AS) tab and an AS's lines
+  panel download the week as Excel / PDF (`worksheet/weekly-export.ts`, `weeklyFileAgents`: to pay and already paid), with the
+  worksheet files' helpers and Prepared by / Approved by. Open questions 63–67.
 - Carry forward (`apps/api/src/worksheet/carry-forward.ts`): when a deposit report is read, each line copies Finance's
   manual columns and adjustments from the latest earlier upload with the same `invoiceLineKey` (`carriedFromBatchId`).
   A new manual column on `CollectionReportLine` must be added there too.

@@ -29,7 +29,9 @@ import {
   sharesToLock,
   sum,
   weekOf,
+  weeklyFileAgents,
   weeklyPayees,
+  WeeklyExportQuery,
   WeeklyQuery,
   WeeklyLinesQuery,
   ZERO,
@@ -53,7 +55,12 @@ import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth
 import { dateFromIso, isoDate, toD } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
+import { sendPdf } from '../common/pdf';
+import { sendXlsx } from '../common/xlsx';
+import { accountName } from '../users/rules';
 import { PAYOUT_INCLUDE, payoutBatchViews } from './payout-lock';
+import { weeklyFileName, weeklyPdf, weeklyWorkbook } from './weekly-export';
+import type { FileFormat } from './worksheet-export';
 import { WorksheetModule, WorksheetService } from './worksheet.module';
 
 /** The latest full week the upload covers: its latest collection's week if that is a Sunday, else the week before. */
@@ -136,6 +143,10 @@ export class PayoutsService {
 
   /** The weekly payout of Account Specialists: unpaid AS commission of lines collected in the week (Monday to Sunday). */
   async weekly(q: WeeklyQuery): Promise<WeeklyView> {
+    return (await this.weekData(q)).view;
+  }
+
+  private async weekData(q: WeeklyQuery): Promise<{ view: WeeklyView; lines: WorksheetLine[] }> {
     const uploads = await this.worksheet.uploadsList();
     const upload = q.batchId ? (uploads.find((u) => u.id === q.batchId) ?? null) : (uploads[0] ?? null);
     if (q.batchId && !upload) throw new BadRequestException('That upload has no deposit collection report lines');
@@ -150,12 +161,30 @@ export class PayoutsService {
       this.prisma,
       await this.prisma.commissionPayout.findMany({ where: { periodStart: dateFromIso(week.start) }, orderBy: { lockedAt: 'desc' }, include: PAYOUT_INCLUDE }),
     );
-    const empty = { uploads, batch: upload, week, collectedFrom, latestCollection, payees: [], thisWeek: '0.00', earlier: '0.00', total: '0.00', heldLines: 0, batches };
-    if (!upload) return empty;
+    const empty = { uploads, batch: upload, week, collectedFrom, latestCollection, payees: [], thisWeek: '0.00', earlier: '0.00', total: '0.00', heldLines: 0, batches, agentNames: {} };
+    if (!upload) return { view: empty, lines: [] };
     const lines = await this.worksheet.linesCollected(upload.id, collectedFrom, week.end);
     const { payees, heldLines } = weeklyPayees(lines, week, collectedFrom);
     const add = (k: 'thisWeek' | 'earlier' | 'total') => sum(payees.map((p) => D(p[k]))).toFixed(2);
-    return { ...empty, payees, thisWeek: add('thisWeek'), earlier: add('earlier'), total: add('total'), heldLines };
+    // Every AS code in the range (to pay, paid or on hold), for the tab, the lines panel and the files.
+    const agentNames = await this.worksheet.agentNames(lines.flatMap((l) => [l.asCode, ...l.payouts.filter((p) => p.role === 'AS').map((p) => p.code)]).filter((c): c is string => !!c));
+    return { view: { ...empty, payees, thisWeek: add('thisWeek'), earlier: add('earlier'), total: add('total'), heldLines, agentNames }, lines };
+  }
+
+  /**
+   * The week as an Excel or PDF file (weekly-export.ts): each Account Specialist's AS shares of lines collected in the
+   * range, to pay and already paid; with `code`, one Account Specialist. "Prepared by" carries the downloading account's
+   * name (accountName), else is left blank (never the email).
+   */
+  async weeklyFile(q: WeeklyExportQuery, format: FileFormat, user: RequestUser): Promise<{ fileName: string; buffer: Buffer }> {
+    const [{ view, lines }, account] = await Promise.all([this.weekData(q), this.prisma.user.findUnique({ where: { id: user.id }, include: { person: true } })]);
+    if (!view.batch) throw new NotFoundException('No deposit collection report is uploaded yet');
+    const code = q.code?.trim().toUpperCase();
+    const agents = weeklyFileAgents(lines, view.week, view.collectedFrom, code);
+    if (code && !agents.length) throw new NotFoundException(`${code} has no AS commission collected ${view.collectedFrom} to ${view.week.end}`);
+    const file = { week: view.week, collectedFrom: view.collectedFrom, fileName: view.batch.fileName, agents, code, agentNames: view.agentNames };
+    const by = (account && accountName(account)) ?? undefined;
+    return { fileName: weeklyFileName(view.week, format, code), buffer: format === 'pdf' ? await weeklyPdf(file, by) : await weeklyWorkbook(file, by) };
   }
 
   /** One Account Specialist's lines collected in the range (paid, to pay or on hold), for checking a week before locking. */
@@ -417,6 +446,21 @@ export class PayoutsController {
   @RequirePermission('commission:read')
   weekly(@Query(new ZodPipe(WeeklyQuery)) q: WeeklyQuery) {
     return this.svc.weekly(q);
+  }
+
+  /** The week as Excel / PDF (Weekly (AS) → Download); with `code`, one Account Specialist's (their lines panel). */
+  @Get('weekly/export.xlsx')
+  @RequirePermission('commission:read')
+  async weeklyXlsx(@Query(new ZodPipe(WeeklyExportQuery)) q: WeeklyExportQuery, @CurrentUser() u: RequestUser, @Res() res: Response) {
+    const { fileName, buffer } = await this.svc.weeklyFile(q, 'xlsx', u);
+    sendXlsx(res, fileName, buffer);
+  }
+
+  @Get('weekly/export.pdf')
+  @RequirePermission('commission:read')
+  async weeklyPdf(@Query(new ZodPipe(WeeklyExportQuery)) q: WeeklyExportQuery, @CurrentUser() u: RequestUser, @Res() res: Response) {
+    const { fileName, buffer } = await this.svc.weeklyFile(q, 'pdf', u);
+    sendPdf(res, fileName, buffer);
   }
 
   @Get('weekly/lines')

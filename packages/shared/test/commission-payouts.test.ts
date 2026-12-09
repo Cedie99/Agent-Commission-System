@@ -7,6 +7,8 @@ import {
   monthPayoutStatus,
   weekOf,
   weeklyPayees,
+  weeklyFileAgents,
+  D,
   LockWeeklyDto,
   LockPayoutDto,
   registerCounts,
@@ -230,6 +232,32 @@ describe('weekly AS payouts (Monday to Sunday, by collection date)', () => {
 
     expect(sharesToLock(lines, [{ role: 'AS', code: as.code }], { from: week.start, to: week.end }).map((s) => s.lineId)).toEqual(['a']);
     expect(sharesToLock(lines, [{ role: 'AS', code: as.code }], { from: '2026-06-01', to: week.end }).map((s) => s.lineId)).toEqual(['a', 'b']);
+  });
+  it('weeklyFileAgents: the week to pay and already paid, by Account Specialist; nothing on hold', () => {
+    const week = weekOf('2026-06-17'); // Jun 15 to 21
+    const mk = (id: string, collectionDate: string, over: Partial<WorksheetLineInput> = {}) =>
+      applyPayoutRegister(computeWorksheetLine(input({ id, lineKey: id, collectionDate, ...over }), ctx), [], '2026-06');
+    const toPay = mk('a', '2026-06-21');
+    const as = toPay.payouts.find((p) => p.role === 'AS')!;
+    const paid = applyPayoutRegister(
+      computeWorksheetLine(input({ id: 'd', lineKey: 'd', collectionDate: '2026-06-16' }), ctx),
+      [{ ...paidBy('2026-06'), role: 'AS', code: as.code, amount: as.amount, components: as.components }],
+      '2026-06',
+    );
+    const held = applyPayoutRegister(computeWorksheetLine(input({ id: 'h', lineKey: 'h', collectionDate: '2026-06-17' }), { ...ctx, customer: null }), [], '2026-06');
+    const lines = [toPay, mk('b', '2026-06-10'), mk('c', '2026-06-22'), paid, held];
+
+    const [agent, ...others] = weeklyFileAgents(lines, week, week.start);
+    expect(others).toEqual([]);
+    expect(agent!.code).toBe(as.code);
+    expect(agent!.rows.map((r) => [r.line.id, !!r.payout.paid])).toEqual([
+      ['d', true],
+      ['a', false],
+    ]);
+    expect(agent).toMatchObject({ toPay: as.amount, paid: as.amount, total: D(as.amount).times(2).toFixed(2) });
+    // Earlier collections, and one Account Specialist only.
+    expect(weeklyFileAgents(lines, week, '2026-06-01')[0]!.rows.map((r) => r.line.id)).toEqual(['b', 'd', 'a']);
+    expect(weeklyFileAgents(lines, week, week.start, 'NOBODY')).toEqual([]);
   });
 });
 
