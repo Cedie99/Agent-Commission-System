@@ -333,7 +333,7 @@ describe('summarizeWorksheet', () => {
     expect(s.byRole.AS).toBe('3450.00');
     expect(s.byRole.SS).toBe('150.00');
     expect(s.total).toBe('3600.00');
-    expect(s.payees[0]).toEqual({ code: 'AGENT A', role: 'AS', lines: 2, amount: '3450.00', components: { VOLUME: '1050.00', PRICE: '2400.00' } });
+    expect(s.payees[0]).toEqual({ code: 'AGENT A', role: 'AS', lines: 2, amount: '3450.00', components: { VOLUME: '1050.00', PRICE: '2400.00' }, paidAmount: '0.00', paidLines: 0 });
     expect(s.byComponent).toMatchObject({ VOLUME: '1050.00', PRICE: '2400.00', SASI: '150.00', AMSI: '0.00', LESS_TP: '0.00' });
     expect(s.exceptions).toEqual([{ code: 'CUSTOMER_NOT_IN_LIST', lines: 1 }]);
     expect(s.resolvedLines).toBe(0);

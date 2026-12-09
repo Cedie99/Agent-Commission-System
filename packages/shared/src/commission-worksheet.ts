@@ -34,10 +34,13 @@ import { DISCOUNT_KEYS, type CommissionCode, type CommissionRules, type Commissi
 import type { Channel, CommissionType, SalesStructure, TermBucket } from './enums';
 import { officialOf } from './collection-report';
 import { D, isDecimalString, roundMoney, sum, ZERO, type Decimal } from './money';
+import type { PaidBy, PayoutBatch, WorksheetLineRegister } from './commission-payouts';
 
 /** One report line, as the worksheet reads it. */
 export interface WorksheetLineInput {
   id: string;
+  /** The invoice line, the same in every upload (invoiceLineKey in commission-payouts.ts): the payout register's key. */
+  lineKey?: string;
   invoiceDate: string;
   invoiceNo: string;
   customerName: string;
@@ -60,6 +63,10 @@ export interface WorksheetLineInput {
   overrides?: WorksheetOverrides;
   /** An exception Finance resolved: the line still pays nothing, with this reason. */
   resolution?: { reason: string; by: string | null; at: string } | null;
+  /** The earlier upload (file name) Finance's manual columns and adjustments were carried from; null = none carried. */
+  carriedFrom?: string | null;
+  /** Finance confirmed this isn't the invoice line a "possibly paid before" share was paid on: pay it. */
+  paidBeforeCleared?: boolean;
 }
 
 /** Per-line overrides Finance sets on the worksheet. null / absent = automatic. */
@@ -169,6 +176,8 @@ export interface WorksheetPayout {
   amount: string;
   /** The payout by commission type (2 dp); they add up to `amount`. */
   components: ComponentAmounts;
+  /** Set when this share was paid by a payout batch (the amount is then what was paid). */
+  paid?: PaidBy;
 }
 
 /** Decimal strings; null where the sheet would be blank or the value couldn't be computed. */
@@ -222,6 +231,8 @@ export interface WorksheetLine extends WorksheetLineInput {
   total: string;
   payouts: WorksheetPayout[];
   exceptions: { code: WorksheetExceptionCode; message: string }[];
+  /** Set by applyPayoutRegister: shares of this invoice line paid in another locked month (not paid again here). */
+  register?: WorksheetLineRegister;
 }
 
 /** Calendar days from `from` to `to` ('YYYY-MM-DD'); no time zones involved. */
@@ -448,10 +459,15 @@ export interface WorksheetPayeeTotal {
   amount: string;
   /** The total by commission type; they add up to `amount`. */
   components: ComponentAmounts;
+  /** Of `amount`, what payout batches already paid, and on how many lines. The rest is still to pay. */
+  paidAmount: string;
+  paidLines: number;
 }
 
 export interface WorksheetSummary {
   lines: number;
+  /** Of `total`, what payout batches already paid. */
+  paid: string;
   /** Lines on hold that Finance hasn't resolved. */
   exceptionLines: number;
   /** Lines on hold that Finance resolved with a reason (they still pay nothing). */
@@ -467,16 +483,22 @@ export interface WorksheetSummary {
 
 export function summarizeWorksheet(lines: readonly WorksheetLine[]): WorksheetSummary {
   const byRole = Object.fromEntries(PAYEE_ROLES_IN_WORKSHEET.map((r) => [r, ZERO])) as Record<WorksheetPayeeRole, Decimal>;
-  const payees = new Map<string, { code: string; role: WorksheetPayeeRole; lines: number; amount: Decimal; components: Partial<Record<CommissionComponent, Decimal>> }>();
+  const payees = new Map<string, { code: string; role: WorksheetPayeeRole; lines: number; amount: Decimal; paidAmount: Decimal; paidLines: number; components: Partial<Record<CommissionComponent, Decimal>> }>();
   const byComponent = Object.fromEntries(COMMISSION_COMPONENTS.map((c) => [c, ZERO])) as Record<CommissionComponent, Decimal>;
   const exceptions = new Map<WorksheetExceptionCode, number>();
+  let paidTotal = ZERO;
   for (const l of lines) {
     for (const p of l.payouts) {
       byRole[p.role] = byRole[p.role].plus(D(p.amount));
       const key = `${p.role}\u0001${p.code}`;
-      const t = payees.get(key) ?? payees.set(key, { code: p.code, role: p.role, lines: 0, amount: ZERO, components: {} }).get(key)!;
+      const t = payees.get(key) ?? payees.set(key, { code: p.code, role: p.role, lines: 0, amount: ZERO, paidAmount: ZERO, paidLines: 0, components: {} }).get(key)!;
       t.lines++;
       t.amount = t.amount.plus(D(p.amount));
+      if (p.paid) {
+        t.paidLines++;
+        t.paidAmount = t.paidAmount.plus(D(p.amount));
+        paidTotal = paidTotal.plus(D(p.amount));
+      }
       for (const [c, v] of Object.entries(p.components) as [CommissionComponent, string][]) {
         t.components[c] = (t.components[c] ?? ZERO).plus(D(v));
         byComponent[c] = byComponent[c].plus(D(v));
@@ -486,6 +508,7 @@ export function summarizeWorksheet(lines: readonly WorksheetLine[]): WorksheetSu
   }
   return {
     lines: lines.length,
+    paid: paidTotal.toFixed(2),
     exceptionLines: lines.filter((l) => l.exceptions.length > 0 && !l.resolution).length,
     resolvedLines: lines.filter((l) => l.exceptions.length > 0 && !!l.resolution).length,
     total: sum(lines.map((l) => D(l.total))).toFixed(2),
@@ -498,6 +521,8 @@ export function summarizeWorksheet(lines: readonly WorksheetLine[]): WorksheetSu
         lines: t.lines,
         amount: t.amount.toFixed(2),
         components: Object.fromEntries(Object.entries(t.components).map(([c, d]) => [c, d.toFixed(2)])) as ComponentAmounts,
+        paidAmount: t.paidAmount.toFixed(2),
+        paidLines: t.paidLines,
       })),
     byComponent: Object.fromEntries(COMMISSION_COMPONENTS.map((c) => [c, byComponent[c].toFixed(2)])) as Record<CommissionComponent, string>,
     exceptions: [...exceptions.entries()].map(([code, n]) => ({ code, lines: n })).sort((a, b) => b.lines - a.lines),
@@ -553,6 +578,8 @@ export const SetWorksheetInputsDto = z
       .optional(),
     /** Resolve the line's exception with a reason (it still pays nothing); null un-resolves it. */
     resolveReason: z.string().trim().min(3, 'Give a reason').max(500).nullable().optional(),
+    /** true: this isn't the invoice line a "possibly paid before" share was paid on, so pay it; null / false: hold it again. */
+    clearPaidBefore: z.boolean().nullable().optional(),
   })
   .refine((d) => Object.keys(d).some((k) => k !== 'lineIds' && (d as Record<string, unknown>)[k] !== undefined), { message: 'Nothing to change' });
 export type SetWorksheetInputsDto = z.infer<typeof SetWorksheetInputsDto>;
@@ -572,6 +599,10 @@ export interface WorksheetView {
   setup: { customers: number; pricelists: number; ruleVersions: number };
   lines: WorksheetLine[];
   summary: WorksheetSummary;
+  /** The payout batches locked from this month, newest first. */
+  payouts: PayoutBatch[];
+  /** Lines with a share paid from another month (not paid again here), and lines with a paid share that changed since. */
+  register: { paidElsewhereLines: number; changedSincePaidLines: number; possiblyPaidLines: number };
   /** Choices for the per-line TPF no. and SC code (active ones). */
   options: {
     tpfs: { tpfNo: string; tpCode: string; amountPerLiter: string | null; type: string | null; customerName: string | null; invoiceNo: string | null }[];

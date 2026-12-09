@@ -27,12 +27,14 @@ Anything not settled is listed in [open-questions.md](open-questions.md) and kep
 | Who | Paid |
 |---|---|
 | AS (Account Specialist) | Weekly, Monday to Sunday |
-| TP (Third Party) | Every 15th of the month (Dec 15, Jan 15, Feb 15…) |
+| TP (Third Party) | Every 15th of the month, for the previous calendar month's collections (Dec 15 pays November) |
 | SS (Sales Specialist) and RSR | Monthly |
 | SM (Sales Manager) | Every end of the month |
+| SC (Special Commission) | Monthly (Finance, 2026-12-07) |
 
-The pay-out part (batches, statements, payments) isn't built yet; it will follow this schedule. Still open: which collections
-the TP's 15th payout covers (open question #42).
+The payout register follows this schedule, all on the commission worksheet: AS on the Weekly (AS) tab (never from a
+month); SS, RSR, SM, TP and SC from a month (By agent tab), locked when Finance pays them (TP on the 15th, from the previous month: open question
+#42). Statements and payments aren't built yet.
 
 **[CONFIRMED]** A person's role (AS/SS/SM/...) is **nominal, not a restriction on who they can be
 assigned as.** Finance's `JUNE 2026` sheet shows the same real person acting as AS on one customer,
@@ -195,6 +197,72 @@ rules, term, liters, SRP, customer channel / structure and total sales agree; on
 with no TPF / SC, 41 of 42 give Finance's AS / SS / SM amounts (the other is an OPC row where Finance used the Amount).
 Differences elsewhere come from Finance's hand edits, the DR ONLY / PREPAID rule and products missing from the
 pricelist (open questions 35–39).
+
+## Carrying Finance's work forward to a new upload
+
+Every ERIC6 report repeats the earlier months, so a month is in several uploads. When a deposit collection report is
+read (`apps/api/src/worksheet/carry-forward.ts`), each of its lines takes Finance's entries from the **latest earlier
+upload with the same invoice line** (`invoiceLineKey`): the worksheet's manual columns (TPF no., SC code, credit
+approval, discount flags, SRP override, no price commission, less credit memo, resolved exception, "not the same line")
+and the deposit report's adjustments (quantity, amount, exclusion, note). Only Finance's own entries are copied, nothing
+is decided. The line shows "carried" (filter *Carried forward*, and the source file in the line's detail), the upload
+gets a note with the count, and it is audited (`worksheet.carry-forward`). The entries can be changed afterwards; a
+change in one upload isn't copied back to the others. A line whose invoice line changed in ERIC6 doesn't match, so its
+entries must be made again.
+
+## Paying out: the payout register
+
+Menu **Pay out → Payouts** (`/payouts`, step 10). Pure rules: `packages/shared/src/commission-payouts.ts`; API:
+`apps/api/src/worksheet/payouts.ts` (`commission:lock` to lock or reopen, Finance and Admin). It keeps commission from
+being paid twice, and lets Finance pay **agent by agent**.
+
+- **Why it's needed.** The worksheet is computed when read, per upload. Every deposit report repeats the earlier
+  months, and a line belongs to the month of its **latest** payment: an invoice part-paid in November and finished in
+  December is in November in one upload and in December in the next. Without a record of what was paid, both would pay.
+- **Lock agents for payment** (Commission worksheet → *By agent*: tick one, several or all agents → *Lock for
+  payment*): saves the chosen agents' **unpaid** shares of the month, as computed now (role, agent code, amount and
+  its commission types), as one **payout batch** (`CommissionPayout` + `CommissionPayoutShare`). Agents can be paid
+  on different dates, and a month can have many batches: shares that become payable later (late collections, lines
+  fixed after being on hold) go in a later batch. Lines on hold owe nothing and aren't saved.
+- **An invoice line's share is paid once.** Each share is keyed by the invoice line (`invoiceLineKey`: customer,
+  invoice no., invoice date, item, quantity and amount as ERIC6 exports them, the same in every upload) and its role
+  (AS, SS, SM, TP, SC). The database refuses a second share with the same key, so neither a later upload, another
+  month, another batch nor two locks at once can pay it again.
+- **On the worksheet**, each agent shows *Total*, *Paid* and *To pay* (filter *To pay* / *Paid*). A share paid from
+  this month keeps the amount that was paid (lock icon), even if the data changed since. A share paid from another
+  month isn't paid again here: the line shows "paid <month>" (filter *Paid before*). If the amount or agent computed
+  now differs from what was paid, the difference isn't paid (open question 63).
+- **Changing a line** (worksheet inputs, or the deposit report's quantity / amount / exclusion): a change that would
+  alter a paid share (its agent or amount) is refused; the line is computed with the change first. A change that only
+  affects unpaid agents is saved.
+- **Reopen** (Payouts page, a batch, with a reason): deletes the batch and its shares, so they can be paid again and
+  their lines changed. Audited (`payout.lock` / `payout.reopen`). Only for a batch that wasn't paid out (open
+  question 65).
+- **Uploads.** A deposit report covering a month with payout batches gets a warning when read. Deleting the upload a
+  batch was locked from keeps the batch and its shares.
+- **Weekly payout of Account Specialists** (Commission worksheet → *Weekly (AS)* tab, open questions 9 and 67): AS are paid weekly,
+  Monday to Sunday, **by collection date** (the OR/CR date). The week shows each AS's unpaid AS commission on lines
+  collected that week, from every month of the upload; it opens on the latest full week the upload covers, and warns
+  when the upload doesn't reach the week's Sunday yet. *Also pay earlier unpaid collections from* adds lines collected
+  before the week that are still unpaid (fixed after being on hold, or missed), shown apart. Ticking Account
+  Specialists and *Lock for payment* saves a **weekly payout batch** (the week and the earliest collection date are
+  kept on it; each share keeps its line's month). Its Excel export starts with Finance's WEEKLY COMMISSION sheet: one
+  block per Account Specialist (invoice, customer, class, product, collected, volume, selling price, total sales,
+  volume rate and commission, SRP, overprice, price rate and commission, total P&V, less TP, floor top-up, net), a
+  grand total, Prepared by (who locked it) and Noted by. SS, RSR, SM and SC are paid monthly and TP on the 15th,
+  all locked from a month of the worksheet (By agent tab). Account Specialists **can't** be locked from a month: their
+  rows can't be ticked on the By agent tab and the API refuses it (`WEEKLY_PAID_ROLES`). Clicking an Account Specialist
+  on the Weekly (AS) tab lists their lines for the week (to pay, paid, on hold and why). The Payouts page is the register
+  (By month, payout batches, export, reopen); nothing is locked there. The same share can't be paid by a weekly and a monthly batch: one payment per invoice line and role.
+- **Possibly paid before.** ERIC6 may show the same invoice line with different details in a later upload (customer
+  renamed, quantity or amount corrected), so its key changes. If a share was paid on a line with the **same invoice no.,
+  item and role** whose line isn't in the upload any more, that role is **held** on the matching line ("possibly paid",
+  filter *Possibly paid*) instead of being paid. Finance checks it and clicks *Not the same line: pay it*
+  (`paidBeforeCleared`), or leaves it held.
+- **By month** (Payouts page): every month of an upload with what is owed, paid and left to pay, the agents paid and to
+  pay, and the lines on hold or possibly paid; *Not finished* shows only months with something left. A month links to
+  the worksheet. It computes the whole upload, so it takes a few seconds.
+- **Export**: the Payouts page downloads a batch as Excel (totals by agent, and every share).
 
 ## 1. When commission is earned
 

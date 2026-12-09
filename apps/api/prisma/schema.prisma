@@ -399,6 +399,7 @@ model ImportBatch {
   collections        Collection[]
   exceptions         ExceptionItem[]
   priceListItems     ErpPriceListItem[]
+  payouts            CommissionPayout[]
 
   @@index([type, createdAt])
   @@index([fileHash])
@@ -422,51 +423,113 @@ model ImportRow {
 /// invoice line's latest payment row from an upload's raw ERIC6 export, text kept verbatim. Packaging,
 /// Volume, Official and TP are computed when read, so they follow Finance's adjustments and the AGENT list.
 model CollectionReportLine {
-  id                String      @id @default(uuid()) @db.Uuid
-  batchId           String      @db.Uuid
-  batch             ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  id                 String      @id @default(uuid()) @db.Uuid
+  batchId            String      @db.Uuid
+  batch              ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
   /// Row number in the uploaded sheet.
-  sourceRowNo       Int
+  sourceRowNo        Int
   /// 'YYYY-MM' of orDate: the report month.
-  month             String
-  invoiceDate       DateTime    @db.Date
-  invoiceNo         String
-  customerName      String
-  itemNumber        String
-  itemDescription   String
-  quantity          Decimal     @db.Decimal(18, 4)
-  amount            Decimal     @db.Decimal(18, 4)
-  orDate            DateTime    @db.Date
-  orNo              String
-  salesman          String
-  priceList         String
+  month              String
+  invoiceDate        DateTime    @db.Date
+  invoiceNo          String
+  customerName       String
+  itemNumber         String
+  itemDescription    String
+  quantity           Decimal     @db.Decimal(18, 4)
+  amount             Decimal     @db.Decimal(18, 4)
+  orDate             DateTime    @db.Date
+  orNo               String
+  salesman           String
+  priceList          String
   /// Finance's manual adjustments. null = use the export's value.
-  adjQuantity       Decimal?    @db.Decimal(18, 4)
-  adjAmount         Decimal?    @db.Decimal(18, 4)
-  excluded          Boolean     @default(false)
-  note              String?
-  adjustedById      String?     @db.Uuid
-  adjustedAt        DateTime?
+  adjQuantity        Decimal?    @db.Decimal(18, 4)
+  adjAmount          Decimal?    @db.Decimal(18, 4)
+  excluded           Boolean     @default(false)
+  note               String?
+  adjustedById       String?     @db.Uuid
+  adjustedAt         DateTime?
   /// Commission worksheet inputs Finance picks per line (the workbook's TPF NO. and SC CODE): TpfAgreement.tpfKey /
   /// SpecialCommission.scKey. null = none.
-  tpfNo             String?
-  scCode            String?
+  tpfNo              String?
+  scCode             String?
   /// Finance's manual columns on the worksheet; null = automatic (see WorksheetOverrides in commission-worksheet.ts).
-  creditApproved    Boolean?
+  creditApproved     Boolean?
   /// Discount flags set by hand: { DR_ONLY?: boolean, PREPAID?: boolean, MOQ?: boolean, FCL?: boolean, REGULAR_FCL?: boolean }.
-  discountOverrides Json?
+  discountOverrides  Json?
   /// SRP per liter typed by Finance (a MEMO deal), instead of the pricelist's.
-  srpOverride       Decimal?    @db.Decimal(18, 4)
-  noPriceCommission Boolean     @default(false)
+  srpOverride        Decimal?    @db.Decimal(18, 4)
+  noPriceCommission  Boolean     @default(false)
   /// Pesos a credit memo deducts from the line's total sales, entered by Finance (ERIC6's CM rows don't carry it).
-  cmDeduction       Decimal?    @db.Decimal(18, 4)
+  cmDeduction        Decimal?    @db.Decimal(18, 4)
   /// An exception Finance resolved with a reason: the line still pays nothing.
-  resolvedReason    String?
-  resolvedById      String?     @db.Uuid
-  resolvedAt        DateTime?
+  resolvedReason     String?
+  resolvedById       String?     @db.Uuid
+  resolvedAt         DateTime?
+  /// The earlier upload Finance's manual columns and adjustments were carried from when this upload was read (the
+  /// latest earlier upload with the same invoice line). null = none carried. Not a relation: that upload can be deleted.
+  carriedFromBatchId String?     @db.Uuid
+  /// Finance confirmed this line isn't the one a "possibly paid before" share was paid on (same invoice, item and role,
+  /// different details): its shares can be paid.
+  paidBeforeCleared  Boolean     @default(false)
 
   @@unique([batchId, sourceRowNo])
   @@index([batchId, month, orDate])
+}
+
+/// A payout batch: the agents Finance locked for payment from one month of the commission worksheet, at one time
+/// (packages/shared/src/commission-payouts.ts). A month can have many batches (agents paid on different dates, late
+/// collections). Deleting it (reopening the batch) removes its shares, so they can be paid again.
+model CommissionPayout {
+  id            String                  @id @default(uuid()) @db.Uuid
+  month         String
+  /// The deposit collection upload it was locked from. Kept null when that upload is deleted: the register stays.
+  batchId       String?                 @db.Uuid
+  batch         ImportBatch?            @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  fileName      String
+  total         Decimal                 @db.Decimal(18, 4)
+  /// Agents (role + code) and invoice lines this batch pays.
+  agentCount    Int
+  lineCount     Int
+  /// A weekly payout (Account Specialists): the week, Monday to Sunday, and the earliest collection date included.
+  /// null = locked from a month of the worksheet.
+  periodStart   DateTime?               @db.Date
+  periodEnd     DateTime?               @db.Date
+  collectedFrom DateTime?               @db.Date
+  note          String?
+  lockedById    String                  @db.Uuid
+  lockedAt      DateTime                @default(now())
+  shares        CommissionPayoutShare[]
+
+  @@index([month, lockedAt])
+}
+
+/// One payee's share of one invoice line, paid by a payout batch. (lineKey, role) is unique across every payout,
+/// so the database itself refuses to pay the same share of an invoice line twice, whatever upload it comes from.
+model CommissionPayoutShare {
+  id             String           @id @default(uuid()) @db.Uuid
+  payoutId       String           @db.Uuid
+  payout         CommissionPayout @relation(fields: [payoutId], references: [id], onDelete: Cascade)
+  month          String
+  /// invoiceLineKey(): customer, invoice no., invoice date, item, quantity and amount as ERIC6 exports them.
+  lineKey        String
+  invoiceNo      String
+  invoiceDate    DateTime         @db.Date
+  customerName   String
+  itemNumber     String
+  orNo           String
+  collectionDate DateTime         @db.Date
+  liters         Decimal          @db.Decimal(18, 4)
+  /// AS, SS, SM, TP or SC.
+  role           String
+  code           String
+  amount         Decimal          @db.Decimal(18, 4)
+  /// The amount by commission type (ComponentAmounts), 2 dp strings.
+  components     Json
+  /// What the line was when paid, for the weekly commission sheet (PayoutShareDetail in commission-payouts.ts).
+  detail         Json?
+
+  @@unique([lineKey, role])
+  @@index([payoutId, role, code])
 }
 
 /// A credit memo (deduction) from an upload's raw ERIC6 export: a row whose OR No. starts with "CM", text

@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { AlertTriangle, Coins, Search, Users } from 'lucide-react';
+import { AlertTriangle, Coins, Lock, Search, Users } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   COMMISSION_CODE_LABELS,
@@ -17,35 +17,55 @@ import {
   formatDecimal,
   salesStructureLabel,
   type DiscountKey,
+  type LockPayoutDto,
+  type PayeeRef,
+  type PayoutBatch,
+  type WorksheetPayeeRole,
+  paidShareChanged,
+  possiblyPaidHeld,
+  payeeKey,
+  WEEKLY_PAID_ROLES,
   type SetWorksheetInputsDto,
   type WorksheetLine,
   type WorksheetPayeeTotal,
   type WorksheetView,
 } from '@ocs/shared';
+import { WeeklyPayout } from '@/components/app/weekly-payout';
 import { Peso, Qty } from '@/components/app/format';
 import { AgentCode, Pills, Tabs } from '@/components/app/master-data-ui';
 import { StatTile } from '@/components/app/stat-tile';
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
-import { Sheet } from '@/components/ui/dialog';
-import { Alert, Badge, Input, PageHeader, Select } from '@/components/ui/primitives';
+import { Dialog, DialogContent, Sheet } from '@/components/ui/dialog';
+import { Alert, Badge, Field, Input, PageHeader, Select } from '@/components/ui/primitives';
 import { api } from '@/lib/api';
 import { can } from '@/lib/auth';
 import { fmtDate, fmtDateTime, monthLabel, plural } from '@/lib/utils';
 
-export const Route = createFileRoute('/_app/commission')({ component: WorksheetPage });
+type Tab = 'agents' | 'weekly' | 'lines';
+/** ?month=YYYY-MM&batchId=…&tab=weekly open a given month or tab (links from the Payouts page). */
+export const Route = createFileRoute('/_app/commission')({
+  component: WorksheetPage,
+  validateSearch: (s: Record<string, unknown>): { month?: string; batchId?: string; tab?: Tab } => ({
+    month: typeof s.month === 'string' && /^d{4}-d{2}$/.test(s.month) ? s.month : undefined,
+    batchId: typeof s.batchId === 'string' ? s.batchId : undefined,
+    tab: s.tab === 'weekly' || s.tab === 'lines' || s.tab === 'agents' ? s.tab : undefined,
+  }),
+});
 
 const PAGE = 200;
-type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual' | 'cm';
+type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual' | 'cm' | 'paidBefore' | 'possiblyPaid' | 'carried';
 const hasCm = (l: WorksheetLine) => (l.creditMemos?.length ?? 0) > 0;
+const paidBefore = (l: WorksheetLine) => l.register?.paid.some((s) => !s.here) ?? false;
+const isPaid = (l: WorksheetLine, role: WorksheetPayeeRole) => !!l.payouts.find((p) => p.role === role)?.paid;
 const DISCOUNT_LABELS: Record<DiscountKey, string> = { DR_ONLY: 'DR ONLY (6%)', PREPAID: 'PREPAID (3%)', MOQ: 'MOQ (1.5%)', FCL: 'FCL (1.5%)', REGULAR_FCL: 'REGULAR FCL (3%)' };
 const ROLE_LABELS = { AS: 'Account Specialist', SS: 'Sales Specialist', SM: 'Sales Manager', TP: 'Third party (TP)', SC: 'Special commission' } as const;
 
 function WorksheetPage() {
-  const canWrite = can('commission:write');
-  const [batchId, setBatchId] = useState<string | undefined>();
-  const [month, setMonth] = useState<string | undefined>();
-  const [tab, setTab] = useState<'agents' | 'lines'>('agents');
+  const search = Route.useSearch();
+  const [batchId, setBatchId] = useState<string | undefined>(search.batchId);
+  const [month, setMonth] = useState<string | undefined>(search.month);
+  const [tab, setTab] = useState<Tab>(search.tab ?? 'agents');
   const params = new URLSearchParams();
   if (batchId) params.set('batchId', batchId);
   if (month) params.set('month', month);
@@ -55,6 +75,7 @@ function WorksheetPage() {
     placeholderData: keepPreviousData,
   });
   const v = ws.data;
+  const canWrite = can('commission:write');
 
   return (
     <>
@@ -94,11 +115,33 @@ function WorksheetPage() {
                   </option>
                 ))}
               </Select>
+              {v.payouts.length > 0 && (
+                <Link to="/payouts" title="Payout batches locked from this month">
+                  <Badge tone="primary" className="h-7 gap-1 px-2">
+                    <Lock className="size-3" /> {plural(v.payouts.length, 'payout batch')}
+                  </Badge>
+                </Link>
+              )}
             </>
           ) : null
         }
       />
       {ws.error && <Alert>{ws.error.message}</Alert>}
+      {v && v.register.possiblyPaidLines > 0 && (
+        <Alert tone="warning" className="mb-3">
+          {plural(v.register.possiblyPaidLines, 'line')} may already have been paid: a share was paid on a line with the same invoice no., item and role but
+          different details, which isn't in this upload any more (ERIC6 may have changed it). Those shares are held. Check each line (filter "Possibly paid") and
+          confirm if it isn't the same line.
+        </Alert>
+      )}
+      {v && v.register.paidElsewhereLines > 0 && (
+        <Alert tone="info" className="mb-3">
+          {plural(v.register.paidElsewhereLines, 'line')} of this month {v.register.paidElsewhereLines > 1 ? 'have' : 'has'} a share already paid from another month: that share
+          isn't paid again here (filter "Paid before").
+          {v.register.changedSincePaidLines > 0 &&
+            ` On ${plural(v.register.changedSincePaidLines, 'line')} a paid share is computed differently now (amount or agent); the difference isn't paid (open question 63).`}
+        </Alert>
+      )}
       {v && !v.batch && (
         <Alert tone="info">
           No deposit collection report yet. Upload ERIC6's report on the{' '}
@@ -122,7 +165,7 @@ function WorksheetPage() {
             </Alert>
           )}
           <div className="mb-3 grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
-            <StatTile label="Total commission" value={<Peso value={v.summary.total} />} sub={`${monthLabel(v.month ?? '')} · ${plural(v.summary.lines, 'line')}`} icon={Coins} />
+            <StatTile label="Total commission" value={<Peso value={v.summary.total} />} sub={`${plural(v.summary.lines, 'line')} · paid ${formatDecimal(v.summary.paid, 2)} · to pay ${formatDecimal(D(v.summary.total).minus(D(v.summary.paid)).toFixed(2), 2)}`} icon={Coins} />
             <StatTile label="Account Specialists" value={<Peso value={v.summary.byRole.AS} />} sub={<Breakdown parts={roleTotals(v, 'AS')} />} />
             <StatTile label="Sales Specialists" value={<Peso value={v.summary.byRole.SS} />} sub={<Breakdown parts={roleTotals(v, 'SS')} />} />
             <StatTile label="Sales Managers" value={<Peso value={v.summary.byRole.SM} />} sub={<Breakdown parts={roleTotals(v, 'SM')} />} />
@@ -171,10 +214,13 @@ function WorksheetPage() {
             onChange={setTab}
             tabs={[
               ['agents', `By agent (${v.summary.payees.length})`],
+              ['weekly', 'Weekly (AS)'],
               ['lines', `Lines (${v.summary.lines.toLocaleString()})`],
             ]}
           />
-          {tab === 'agents' ? <AgentsTable view={v} /> : <LinesTable view={v} canWrite={canWrite} />}
+          {tab === 'agents' && <AgentsTable view={v} canLock={can('commission:lock')} onWeekly={() => setTab('weekly')} />}
+          {tab === 'weekly' && <WeeklyPayout batchId={v.batch?.id} />}
+          {tab === 'lines' && <LinesTable view={v} canWrite={canWrite} />}
         </>
       )}
     </>
@@ -236,17 +282,92 @@ function componentColumns<T>(roles: readonly WorksheetPayeeTotal['role'][], get:
   }));
 }
 
-function AgentsTable({ view }: { view: WorksheetView }) {
+const toPay = (p: WorksheetPayeeTotal) => D(p.amount).minus(D(p.paidAmount));
+type AgentStatus = 'all' | 'toPay' | 'paid';
+
+/** Account Specialists are paid weekly (Weekly (AS) tab), never from a month. */
+const weeklyOnly = (p: WorksheetPayeeTotal) => WEEKLY_PAID_ROLES.includes(p.role);
+
+function AgentsTable({ view, canLock, onWeekly }: { view: WorksheetView; canLock: boolean; onWeekly: () => void }) {
   const [q, setQ] = useState('');
   const [role, setRole] = useState<'all' | WorksheetPayeeTotal['role']>('all');
+  const [status, setStatus] = useState<AgentStatus>('all');
   const [open, setOpen] = useState<WorksheetPayeeTotal | null>(null);
-  const rows = view.summary.payees.filter((p) => (role === 'all' || p.role === role) && (!q || p.code.includes(q.trim().toUpperCase())));
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [locking, setLocking] = useState(false);
+  const rows = view.summary.payees.filter(
+    (p) =>
+      (role === 'all' || p.role === role) &&
+      (!q || p.code.includes(q.trim().toUpperCase())) &&
+      (status === 'all' || (status === 'toPay' ? toPay(p).gt(0) : toPay(p).isZero() && D(p.paidAmount).gt(0))),
+  );
+  const payable = rows.filter((p) => toPay(p).gt(0) && !weeklyOnly(p));
+  const chosen = view.summary.payees.filter((p) => selected.has(payeeKey(p)) && toPay(p).gt(0) && !weeklyOnly(p));
+  const allChosen = payable.length > 0 && payable.every((p) => selected.has(payeeKey(p)));
+  const toggle = (k: string) => setSelected((s) => (s.has(k) ? (s.delete(k), new Set(s)) : new Set(s).add(k)));
+  const toPayTotal = (list: WorksheetPayeeTotal[]) => list.reduce((t, p) => t.plus(toPay(p)), D('0')).toFixed(2);
   const cols: ColumnDef<WorksheetPayeeTotal>[] = [
+    ...(canLock
+      ? [
+          {
+            id: 'pick',
+            enableSorting: false,
+            header: () => (
+              <input
+                type="checkbox"
+                aria-label="Select every agent with something to pay"
+                checked={allChosen}
+                disabled={!payable.length}
+                onChange={() => setSelected(allChosen ? new Set() : new Set(payable.map(payeeKey)))}
+              />
+            ),
+            cell: ({ row }) => (
+              <input
+                type="checkbox"
+                aria-label={`Select ${row.original.code}`}
+                title={weeklyOnly(row.original) ? 'Account Specialists are paid weekly: use the Weekly (AS) tab' : undefined}
+                disabled={!toPay(row.original).gt(0) || weeklyOnly(row.original)}
+                checked={selected.has(payeeKey(row.original))}
+                onClick={(e) => e.stopPropagation()}
+                onChange={() => toggle(payeeKey(row.original))}
+              />
+            ),
+          } satisfies ColumnDef<WorksheetPayeeTotal>,
+        ]
+      : []),
     { header: 'Agent code', accessorKey: 'code', cell: ({ row }) => <AgentCode code={row.original.code} /> },
     { header: 'Paid as', accessorKey: 'role', cell: ({ row }) => `${row.original.role} · ${ROLE_LABELS[row.original.role]}` },
     { header: 'Lines', accessorKey: 'lines', meta: { numeric: true } },
     ...componentColumns<WorksheetPayeeTotal>(role === 'all' ? ['AS', 'SS', 'SM', 'TP', 'SC'] : [role], (p) => p.components),
     { header: 'Total', accessorKey: 'amount', meta: { numeric: true }, sortingFn: (a, b) => D(a.original.amount).comparedTo(D(b.original.amount)), cell: ({ row }) => <Peso value={row.original.amount} className="font-semibold" /> },
+    {
+      header: 'Paid',
+      id: 'paid',
+      meta: { numeric: true },
+      sortingFn: (a, b) => D(a.original.paidAmount).comparedTo(D(b.original.paidAmount)),
+      cell: ({ row }) => (D(row.original.paidAmount).gt(0) ? <Peso value={row.original.paidAmount} /> : <span className="text-muted-foreground">—</span>),
+    },
+    {
+      header: 'To pay',
+      id: 'toPay',
+      meta: { numeric: true },
+      sortingFn: (a, b) => toPay(a.original).comparedTo(toPay(b.original)),
+      cell: ({ row }) => (toPay(row.original).gt(0) ? <Peso value={toPay(row.original).toFixed(2)} className="font-medium" /> : <span className="text-muted-foreground">—</span>),
+    },
+    {
+      header: '',
+      id: 'status',
+      cell: ({ row }) =>
+        toPay(row.original).isZero() && D(row.original.paidAmount).gt(0) ? (
+          <Badge tone="success" className="gap-1">
+            <Lock className="size-3" /> paid
+          </Badge>
+        ) : D(row.original.paidAmount).gt(0) ? (
+          <Badge tone="primary" title={`${row.original.paidLines} of ${row.original.lines} lines paid`}>
+            part paid
+          </Badge>
+        ) : null,
+    },
   ];
   return (
     <>
@@ -267,10 +388,52 @@ function AgentsTable({ view }: { view: WorksheetView }) {
             ['SC', 'SC'],
           ]}
         />
+        <Pills
+          value={status}
+          onChange={setStatus}
+          options={[
+            ['all', 'Any'],
+            ['toPay', 'To pay'],
+            ['paid', 'Paid'],
+          ]}
+        />
         <span className="ml-auto text-xs text-muted-foreground">Click an agent to see the lines behind the amount.</span>
       </div>
+      {canLock && rows.some(weeklyOnly) && (
+        <Alert tone="info" className="mb-2">
+          Account Specialists are paid <b>weekly</b>, Monday to Sunday by collection date: lock them on the{' '}
+          <button className="font-medium underline" onClick={onWeekly}>
+            Weekly (AS)
+          </button>{' '}
+          tab. Here you lock SS, SM, TP and SC for the month.
+        </Alert>
+      )}
+      {canLock && chosen.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-accent px-3 py-2 text-[13px]">
+          <span className="font-medium text-primary">
+            {plural(chosen.length, 'agent')} selected · to pay <Peso value={toPayTotal(chosen)} />
+          </span>
+          <Button size="sm" className="ml-auto" onClick={() => setLocking(true)}>
+            <Lock className="size-3.5" /> Lock for payment
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
+            Unselect
+          </Button>
+        </div>
+      )}
       <DataTable columns={cols} data={rows} onRowClick={setOpen} empty="Nobody is paid this month." />
       {open && <AgentLines payee={open} view={view} onClose={() => setOpen(null)} />}
+      {locking && (
+        <LockDialog
+          view={view}
+          payees={chosen}
+          onClose={() => setLocking(false)}
+          onLocked={() => {
+            setLocking(false);
+            setSelected(new Set());
+          }}
+        />
+      )}
     </>
   );
 }
@@ -280,7 +443,7 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
   const [openId, setOpenId] = useState<string | null>(null);
   const lines = view.lines.flatMap((l) => {
     const p = l.payouts.find((x) => x.role === payee.role && x.code === payee.code);
-    return p ? [{ line: l, amount: p.amount, components: p.components }] : [];
+    return p ? [{ line: l, amount: p.amount, components: p.components, paid: p.paid }] : [];
   });
   type Row = (typeof lines)[number];
   const cols: ColumnDef<Row>[] = [
@@ -292,6 +455,16 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
     { header: 'Term', id: 't', cell: ({ row }) => COMMISSION_TERM_LABELS[row.original.line.term] },
     ...componentColumns<Row>([payee.role], (r) => r.components),
     { header: 'Total', id: 'a', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.amount} className="font-semibold" /> },
+    {
+      header: '',
+      id: 'p',
+      cell: ({ row }) =>
+        row.original.paid ? (
+          <Badge tone="success" className="gap-1" title={`Locked ${fmtDateTime(row.original.paid.lockedAt)}`}>
+            <Lock className="size-3" /> paid
+          </Badge>
+        ) : null,
+    },
   ];
   const open = view.lines.find((l) => l.id === openId) ?? null;
   return (
@@ -299,6 +472,9 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
         <span>
           Total: <Peso value={payee.amount} className="font-semibold" />
+        </span>
+        <span>
+          Paid: <Peso value={payee.paidAmount} /> · to pay: <Peso value={toPay(payee).toFixed(2)} className="font-medium" />
         </span>
         <span className="text-muted-foreground">
           <Breakdown parts={Object.fromEntries(ROLE_COMPONENTS[payee.role].map((c) => [c, payee.components[c] ?? '0.00'])) as ComponentAmounts} />
@@ -325,6 +501,9 @@ function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean
       if (filter === 'paying' && !l.payouts.length) return false;
       if (filter === 'manual' && !hasManual(l)) return false;
       if (filter === 'cm' && !hasCm(l)) return false;
+      if (filter === 'paidBefore' && !paidBefore(l)) return false;
+      if (filter === 'possiblyPaid' && !possiblyPaidHeld(l)) return false;
+      if (filter === 'carried' && !l.carriedFrom) return false;
       if (!k) return true;
       return [l.customerName, l.invoiceNo, l.itemNumber, l.itemDescription, l.asCode, l.ssCode, l.smCode, l.tpfNo, l.scCode].some((s) => s?.toUpperCase().includes(k));
     });
@@ -364,11 +543,11 @@ function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean
     { header: 'Ch', accessorKey: 'channel', cell: ({ row }) => row.original.channel ?? '—' },
     { header: 'Structure', accessorKey: 'structure', cell: ({ row }) => (row.original.commissionType === 'SPECIAL' ? 'SPECIAL' : row.original.structure ? salesStructureLabel(row.original.structure) : '—') },
     { header: 'Pricing', accessorKey: 'pricing', cell: ({ row }) => (row.original.pricing === null ? '—' : row.original.pricing === 'STANDARD' ? 'Std' : <span className="text-muted-foreground">Non-std</span>) },
-    { header: 'AS', id: 'as', cell: ({ row }) => <Payee code={row.original.asCode} amount={row.original.as.payout} /> },
-    { header: 'SS', id: 'ss', cell: ({ row }) => <Payee code={row.original.ssCode} amount={row.original.ss.payout} /> },
-    { header: 'SM', id: 'sm', cell: ({ row }) => <Payee code={row.original.smCode} amount={row.original.sm.payout} /> },
-    { header: 'TPF', accessorKey: 'tpfNo', cell: ({ row }) => (row.original.tpfNo ? <Payee code={row.original.tpfNo} amount={row.original.tp.payout} /> : '') },
-    { header: 'SC', accessorKey: 'scCode', cell: ({ row }) => (row.original.scCode ? <Payee code={row.original.scCode} amount={row.original.sc.payout} /> : '') },
+    { header: 'AS', id: 'as', cell: ({ row }) => <Payee code={row.original.asCode} amount={row.original.as.payout} paid={isPaid(row.original, 'AS')} /> },
+    { header: 'SS', id: 'ss', cell: ({ row }) => <Payee code={row.original.ssCode} amount={row.original.ss.payout} paid={isPaid(row.original, 'SS')} /> },
+    { header: 'SM', id: 'sm', cell: ({ row }) => <Payee code={row.original.smCode} amount={row.original.sm.payout} paid={isPaid(row.original, 'SM')} /> },
+    { header: 'TPF', accessorKey: 'tpfNo', cell: ({ row }) => (row.original.tpfNo ? <Payee code={row.original.tpfNo} amount={row.original.tp.payout} paid={isPaid(row.original, 'TP')} /> : '') },
+    { header: 'SC', accessorKey: 'scCode', cell: ({ row }) => (row.original.scCode ? <Payee code={row.original.scCode} amount={row.original.sc.payout} paid={isPaid(row.original, 'SC')} /> : '') },
     { header: 'Total', accessorKey: 'total', meta: { numeric: true }, sortingFn: (a, b) => D(a.original.total).comparedTo(D(b.original.total)), cell: ({ row }) => <Peso value={row.original.total} className="font-medium" /> },
     {
       header: '',
@@ -388,6 +567,27 @@ function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean
           {hasCm(row.original) && (
             <Badge tone={row.original.cmDeduction ? 'primary' : 'warning'} title={`Credit memo ${row.original.creditMemos!.map((m) => m.cmNo).join(', ')}${row.original.cmDeduction ? `: ₱${row.original.cmDeduction} deducted` : ': no deduction entered'}`}>
               CM
+            </Badge>
+          )}
+          {possiblyPaidHeld(row.original) && (
+            <Badge tone="warning" title="A share may already have been paid on this invoice line (different details). Held until confirmed.">
+              possibly paid
+            </Badge>
+          )}
+          {row.original.carriedFrom && (
+            <Badge tone="outline" title={`Finance's manual columns and adjustments carried from ${row.original.carriedFrom}`}>
+              carried
+            </Badge>
+          )}
+          {paidBefore(row.original) && (
+            <Badge
+              tone="outline"
+              title={row.original
+                .register!.paid.filter((s) => !s.here)
+                .map((s) => `${s.role} ${s.code}: ₱${s.amount} paid from ${monthLabel(s.month)}`)
+                .join('\n')}
+            >
+              paid {monthLabel(row.original.register!.paid.find((s) => !s.here)!.month)}
             </Badge>
           )}
           {hasManual(row.original) && (
@@ -428,6 +628,9 @@ function LinesTable({ view, canWrite }: { view: WorksheetView; canWrite: boolean
             ['resolved', `Resolved (${view.summary.resolvedLines})`],
             ['manual', 'Manual'],
             ['cm', `With credit memo (${view.lines.filter(hasCm).length})`],
+            ...(view.register.paidElsewhereLines ? ([['paidBefore', `Paid before (${view.register.paidElsewhereLines})`]] as [Filter, string][]) : []),
+            ...(view.register.possiblyPaidLines ? ([['possiblyPaid', `Possibly paid (${view.register.possiblyPaidLines})`]] as [Filter, string][]) : []),
+            ...(view.lines.some((l) => l.carriedFrom) ? ([['carried', `Carried forward (${view.lines.filter((l) => l.carriedFrom).length})`]] as [Filter, string][]) : []),
           ]}
         />
         <span className="ml-auto text-xs text-muted-foreground">
@@ -592,12 +795,17 @@ function InputsEditor({ lineIds, view, line, onSaved }: { lineIds: string[]; vie
   );
 }
 
-function Payee({ code, amount }: { code: string | null; amount: string }) {
-  const paid = D(amount).gt(0);
+function Payee({ code, amount, paid }: { code: string | null; amount: string; paid?: boolean }) {
+  const owed = D(amount).gt(0);
   return (
     <span className="flex flex-col leading-tight">
       <AgentCode code={code ?? ''} />
-      {paid && <Peso value={amount} className="text-[11px]" />}
+      {owed && (
+        <span className="flex items-center gap-0.5 text-[11px]" title={paid ? 'Paid (locked in a payout batch)' : undefined}>
+          {paid && <Lock className="size-2.5 text-success" />}
+          <Peso value={amount} />
+        </span>
+      )}
     </span>
   );
 }
@@ -682,6 +890,28 @@ function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine;
   ];
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()} title={`${l.invoiceNo} · ${l.itemNumber}`} description={l.customerName}>
+      {(l.register?.possiblyPaid.length ?? 0) > 0 && <PossiblyPaid line={l} canWrite={!!canWrite} />}
+      {l.carriedFrom && (
+        <Alert tone="info" className="mb-3">
+          Finance's manual columns and adjustments on this line were carried from <b>{l.carriedFrom}</b> (the latest earlier upload with this invoice line). They
+          can be changed below.
+        </Alert>
+      )}
+      {(l.register?.paid.length ?? 0) > 0 && (
+        <Alert tone="info" className="mb-3">
+          <div className="font-medium">Commission already paid on this invoice line:</div>
+          <ul className="list-disc pl-5">
+            {l.register!.paid.map((s) => (
+              <li key={s.role}>
+                {ROLE_LABELS[s.role]} {s.code}: <Peso value={s.amount} />, locked {fmtDateTime(s.lockedAt)} from {monthLabel(s.month)}
+                {s.here ? '' : ' (another month, so not paid again here)'}
+                {paidShareChanged(s) ? ` · computed now: ${s.codeNow ?? 'nobody'} ₱${formatDecimal(s.computedNow, 2)}; the difference isn't paid (open question 63)` : ''}
+              </li>
+            ))}
+          </ul>
+          {canWrite && <div className="mt-1 text-xs">A change that would alter a paid share is refused.</div>}
+        </Alert>
+      )}
       {l.exceptions.length > 0 && (
         <Alert tone={l.resolution ? 'info' : 'warning'} className="mb-3">
           <div className="font-medium">{l.resolution ? 'Resolved: this line pays nothing.' : 'On hold: this line pays nothing until fixed.'}</div>
@@ -718,5 +948,102 @@ function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine;
         )}
       </div>
     </Sheet>
+  );
+}
+
+/** Confirms locking the chosen agents for payment: one payout batch with their unpaid shares. */
+function LockDialog({ view, payees, onClose, onLocked }: { view: WorksheetView; payees: WorksheetPayeeTotal[]; onClose: () => void; onLocked: () => void }) {
+  const qc = useQueryClient();
+  const [note, setNote] = useState('');
+  const lock = useMutation({
+    mutationFn: (dto: LockPayoutDto) => api<PayoutBatch>('/commission-payouts', { method: 'POST', json: dto }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['commission-worksheet'] });
+      void qc.invalidateQueries({ queryKey: ['commission-payouts'] });
+      onLocked();
+    },
+  });
+  const total = payees.reduce((t, p) => t.plus(toPay(p)), D('0')).toFixed(2);
+  const refs: PayeeRef[] = payees.map((p) => ({ role: p.role, code: p.code }));
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title={`Lock ${plural(payees.length, 'agent')} for payment`} description={`${monthLabel(view.month ?? '')} · ${view.batch?.fileName ?? ''}`}>
+        <div className="space-y-3 text-[13px]">
+          <div className="max-h-56 overflow-auto rounded-md border border-border">
+            <table className="w-full">
+              <tbody>
+                {payees.map((p) => (
+                  <tr key={payeeKey(p)} className="border-b border-border last:border-0">
+                    <td className="px-2 py-1">
+                      <AgentCode code={p.code} />
+                    </td>
+                    <td className="px-2 py-1 text-muted-foreground">{p.role}</td>
+                    <td className="px-2 py-1 text-right">
+                      <Peso value={toPay(p).toFixed(2)} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex justify-between font-medium">
+            <span>Total to pay</span>
+            <Peso value={total} className="font-semibold" />
+          </div>
+          <p className="text-muted-foreground">
+            Locking saves these agents' unpaid shares of this month, as computed now. They can't be paid again from any upload or month, and a change to a line that
+            would alter them is refused. Lines on hold aren't included: once fixed, they can be locked in a later batch.
+          </p>
+          <Field label="Note (optional)">
+            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Paid with the December 5 payroll" maxLength={500} />
+          </Field>
+          {lock.error && <Alert>{lock.error.message}</Alert>}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={onClose} disabled={lock.isPending}>
+              Cancel
+            </Button>
+            <Button onClick={() => lock.mutate({ batchId: view.batch!.id, month: view.month!, payees: refs, note: note.trim() || null })} disabled={lock.isPending || !view.batch || !view.month}>
+              <Lock className="size-3.5" /> {lock.isPending ? 'Locking…' : 'Lock for payment'}
+            </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Shares maybe paid before on this invoice line (same invoice, item and role; different details): held until Finance confirms. */
+function PossiblyPaid({ line: l, canWrite }: { line: WorksheetLine; canWrite: boolean }) {
+  const save = useSaveInputs();
+  const cleared = l.register!.possiblyPaidCleared;
+  return (
+    <Alert tone={cleared ? 'info' : 'warning'} className="mb-3">
+      <div className="font-medium">
+        {cleared ? 'Confirmed not the same line: these shares are paid here.' : 'Possibly paid before: these shares are held.'}
+      </div>
+      A share was paid on a line with the same invoice no., item and role but different details, and that line isn't in this upload any more (ERIC6 may have
+      changed it):
+      <ul className="list-disc pl-5">
+        {l.register!.possiblyPaid.map((s) => (
+          <li key={s.role}>
+            {ROLE_LABELS[s.role]} {s.code}: <Peso value={s.amount} />, locked {fmtDateTime(s.lockedAt)} from {monthLabel(s.month)}
+          </li>
+        ))}
+      </ul>
+      {canWrite && (
+        <div className="mt-2 flex items-center gap-2">
+          {cleared ? (
+            <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => save.mutate({ lineIds: [l.id], clearPaidBefore: null })}>
+              Hold again
+            </Button>
+          ) : (
+            <Button size="sm" disabled={save.isPending} onClick={() => save.mutate({ lineIds: [l.id], clearPaidBefore: true })}>
+              Not the same line: pay it
+            </Button>
+          )}
+          {save.error && <span className="text-xs text-destructive">{save.error.message}</span>}
+        </div>
+      )}
+    </Alert>
   );
 }

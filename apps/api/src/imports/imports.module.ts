@@ -62,6 +62,9 @@ import { dateFromIso, isoDate, toPrisma, toPrismaOrNull } from '../common/conver
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { JobsService, QUEUES } from '../jobs/jobs.service';
+import { describeShare, paidSharesOf } from '../worksheet/payout-lock';
+import { lineKeyOf } from '../worksheet/worksheet.module';
+import { carryForward } from '../worksheet/carry-forward';
 import {
   duplicatesWithinFile,
   mapHeaders,
@@ -168,6 +171,15 @@ export class ImportsService implements OnModuleInit {
       });
       const valid = staged.map((s) => s.line).filter((l): l is RawReportLine => l !== null);
       const { lines, creditMemos, stats } = selectReportLines(valid);
+      const paidMonths = (
+        await this.prisma.commissionPayout.findMany({ where: { month: { in: [...new Set(lines.map((l) => l.month))] } }, distinct: ['month'], select: { month: true }, orderBy: { month: 'asc' } })
+      ).map((p) => p.month);
+      if (paidMonths.length) {
+        fileErrors.push({
+          rowNo: 0,
+          message: `Warning: commission was already paid from ${paidMonths.join(', ')} (Payouts page). Shares already paid aren't paid again, whichever upload or month they appear in.`,
+        });
+      }
 
       await this.prisma.$transaction(
         async (tx) => {
@@ -227,6 +239,20 @@ export class ImportsService implements OnModuleInit {
         },
         { timeout: 300_000 },
       );
+      // Finance's manual columns and adjustments from the latest earlier upload with the same invoice line.
+      try {
+        const c = await carryForward(this.prisma, batchId);
+        if (c.lines) {
+          fileErrors.push({
+            rowNo: 0,
+            message: `Note: Finance's manual columns and adjustments were carried forward to ${c.lines.toLocaleString()} line${c.lines > 1 ? 's' : ''} from ${c.sources.map((x) => `${x.fileName} (${x.lines.toLocaleString()})`).join(', ')}.`,
+          });
+          await this.audit.log({ userId: batch.uploadedById, action: 'worksheet.carry-forward', entity: 'ImportBatch', entityId: batchId, after: c });
+        }
+      } catch (e) {
+        this.log.error(e);
+        fileErrors.push({ rowNo: 0, message: `Warning: Finance's manual columns couldn't be carried forward from earlier uploads (${e instanceof Error ? e.message : String(e)}). Set them again on the worksheet.` });
+      }
       const errorCount = staged.filter((r) => r.errors.length).length;
       await this.finish(batchId, {
         status: lines.length > 0 ? 'VALIDATED' : 'FAILED',
@@ -633,6 +659,11 @@ export class ImportsService implements OnModuleInit {
   async adjust(batchId: string, lineId: string, dto: AdjustReportLineDto, user: RequestUser): Promise<ReportRowView> {
     const before = await this.prisma.collectionReportLine.findFirst({ where: { id: lineId, batchId } });
     if (!before) throw new NotFoundException();
+    // Commission already paid on this invoice line can't change (quantity, amount or exclusion change it).
+    const paid = (await paidSharesOf(this.prisma, [lineKeyOf(before)])).get(lineKeyOf(before)) ?? [];
+    if (paid.length && (dto.quantity !== undefined || dto.amount !== undefined || dto.excluded !== undefined)) {
+      throw new ConflictException(`Commission on this line was already paid (${paid.map(describeShare).join('; ')}), so its quantity, amount or exclusion can't change. Reopen that payout batch on the Payouts page first.`);
+    }
     const data: Prisma.CollectionReportLineUpdateInput = { adjustedById: user.id, adjustedAt: new Date() };
     if (dto.quantity !== undefined) data.adjQuantity = toPrismaOrNull(dto.quantity);
     if (dto.amount !== undefined) data.adjAmount = toPrismaOrNull(dto.amount);
