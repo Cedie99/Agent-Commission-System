@@ -516,6 +516,19 @@ export const WorksheetQuery = z.object({
 });
 export type WorksheetQuery = z.infer<typeof WorksheetQuery>;
 
+/** Download Excel / PDF: the month, or only one agent code's lines and total (`role` and `code` together). */
+export const WorksheetExportQuery = WorksheetQuery.extend({
+  role: z.enum(PAYEE_ROLES_IN_WORKSHEET).optional(),
+  code: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .transform((s) => s.toUpperCase())
+    .optional(),
+}).refine((q) => !q.role === !q.code, { message: 'Give the agent code and what it is paid as (AS, SS, SM, TP or SC), or neither' });
+export type WorksheetExportQuery = z.infer<typeof WorksheetExportQuery>;
+
 const zPickedCode = z
   .string()
   .trim()

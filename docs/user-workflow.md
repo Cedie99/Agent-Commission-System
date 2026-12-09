@@ -14,7 +14,7 @@ Step-by-step guide for the AS_WEEKLY flow, using the sample files in `samples/`.
    shows old → new) or **Already imported** (no change, skipped). A new price is added from its effective date and
    the earlier price is kept. In its **Saved prices** tab you can search them (type part of an item number,
    description or price list name, then **Search**; **Group** shows every list of one product line, such as all
-   PLATINUM lists), and Finance or Admin can correct a unit price by clicking
+   PLATINUM lists, or a customer's list with its DRO copy; click Group or Price list and type to find one), and Finance or Admin can correct a unit price by clicking
    the item's row (or its pencil). A corrected price is marked **Edited**; ERIC6 is not changed.
    They are reference data: commissions don't use them yet (open question #24).
 

@@ -16,12 +16,13 @@ interface Person {
 }
 interface Form {
   email: string;
+  name: string;
   password: string;
   roles: RoleCode[];
   personId: string | null;
   isActive: boolean;
 }
-const EMPTY: Form = { email: '', password: '', roles: [], personId: null, isActive: true };
+const EMPTY: Form = { email: '', name: '', password: '', roles: [], personId: null, isActive: true };
 /** The API refuses anything shorter (ResetPasswordDto, CreateUserDto). */
 const MIN_PASSWORD = 8;
 
@@ -51,7 +52,7 @@ function UserForm({ user, onDone }: { user: UserView | null; onDone: () => void 
   const refresh = useRefreshAccounts();
   const users = useUsers();
   const people = useQuery({ queryKey: ['people-all'], queryFn: () => api<Paged<Person>>('/people?pageSize=500') });
-  const [f, setF] = useState<Form>(user ? { email: user.email, password: '', roles: user.roles, personId: user.personId, isActive: user.isActive } : EMPTY);
+  const [f, setF] = useState<Form>(user ? { email: user.email, name: user.name ?? '', password: '', roles: user.roles, personId: user.personId, isActive: user.isActive } : EMPTY);
   const save = useMutation({
     mutationFn: () => {
       const { password, ...account } = f;
@@ -76,12 +77,15 @@ function UserForm({ user, onDone }: { user: UserView | null; onDone: () => void 
       <Field label="Email">
         <Input type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} autoComplete="off" />
       </Field>
+      <Field label="Name" hint="Printed as Prepared by on the commission worksheet files this person downloads. Left blank: the linked person's name, or a blank line to write on (never the email).">
+        <Input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Juan Dela Cruz" autoComplete="off" maxLength={120} />
+      </Field>
       {!user && (
         <Field label="Temporary password" hint="At least 8 characters. Give it to the person directly.">
           <Input type="text" value={f.password} onChange={(e) => set({ password: e.target.value })} autoComplete="new-password" />
         </Field>
       )}
-      <Field label="Linked person" hint="Required for Sales and RSR team accounts: it decides whose commission they see." className={user ? '' : 'sm:col-span-2'}>
+      <Field label="Linked person" hint="Required for Sales and RSR team accounts: it decides whose commission they see." className={user ? 'sm:col-span-2' : ''}>
         <Select value={f.personId ?? ''} onChange={(e) => set({ personId: e.target.value || null })}>
           <option value="">— none (staff account) —</option>
           {personOptions.map((p) => (

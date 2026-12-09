@@ -191,18 +191,18 @@ const zListPrice = z.string().transform((v, ctx) => {
 export const UpdateListPriceDto = z.object({ unitPrice: zListPrice, was: zListPrice });
 export type UpdateListPriceDto = z.infer<typeof UpdateListPriceDto>;
 
-/** Price lists that come in several versions, e.g. every PLATINUM list. Read from their names. */
+/** Price lists that belong together, read from their names: a product line (every PLATINUM list) or a list and its DRO copy. */
 export interface PriceListGroup {
   key: string;
   label: string;
+  /** Lists in several versions: a product line (e.g. PLATINUM) or a customer with 30D, 5%… copies. Otherwise a list with its DRO copy, or on its own. */
+  productLine: boolean;
 }
-
-/** As the `group` filter: the price lists that belong to no group. */
-export const NO_PRICE_LIST_GROUP = '*';
 
 export interface ErpPriceListSummary {
   name: string;
-  group: PriceListGroup | null;
+  /** Every price list is in exactly one group. */
+  group: PriceListGroup;
   rowCount: number;
   latestEffectiveFrom: string;
 }

@@ -15,6 +15,7 @@ function view(u: Row): UserView {
   return {
     id: u.id,
     email: u.email,
+    name: u.name,
     roles: u.roles.map((r) => r.roleCode as RoleCode),
     personId: u.personId,
     personCode: u.person?.code ?? null,
@@ -26,7 +27,7 @@ function view(u: Row): UserView {
 }
 
 /** What the audit log keeps about an account: never the password hash. */
-const auditShape = (u: Row) => ({ email: u.email, roles: u.roles.map((r) => r.roleCode), personId: u.personId, isActive: u.isActive });
+const auditShape = (u: Row) => ({ email: u.email, name: u.name, roles: u.roles.map((r) => r.roleCode), personId: u.personId, isActive: u.isActive });
 
 /**
  * Sign-in accounts (Admin only). Role changes take effect the next time the person signs in,
@@ -49,6 +50,7 @@ export class UsersService {
     const u = await this.prisma.user.create({
       data: {
         email: dto.email,
+        name: dto.name,
         passwordHash: await bcrypt.hash(dto.password, 10),
         personId: dto.personId ?? null,
         isActive: dto.isActive,
@@ -69,7 +71,7 @@ export class UsersService {
       await tx.userRole.deleteMany({ where: { userId: id } });
       return tx.user.update({
         where: { id },
-        data: { email: dto.email, personId: dto.personId ?? null, isActive: dto.isActive, roles: { create: dto.roles.map((roleCode) => ({ roleCode })) } },
+        data: { email: dto.email, name: dto.name, personId: dto.personId ?? null, isActive: dto.isActive, roles: { create: dto.roles.map((roleCode) => ({ roleCode })) } },
         include,
       });
     });
