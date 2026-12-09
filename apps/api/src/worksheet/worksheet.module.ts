@@ -9,13 +9,24 @@
  *
  * CONFIDENTIAL: lines carry actualDays (reveals the grace period). commission:* is Finance and Admin only.
  */
-import { Prisma } from '@prisma/client';
+import { Prisma, type CollectionReportLine } from '@prisma/client';
 import { BadRequestException, Body, ConflictException, Controller, Get, Injectable, Module, NotFoundException, Patch, Query, Res } from '@nestjs/common';
 import {
+  applyPayoutRegister,
   CHANNELS,
   CommissionRules,
   computeWorksheetLine,
+  agentCode,
+  invoiceLineKey,
   nameKey,
+  monthPayoutStatus,
+  paidSharesAltered,
+  registerCounts,
+  type ComponentAmounts,
+  type PaidShare,
+  type PayoutMonthsView,
+  type WorksheetLine,
+  type WorksheetPayeeRole,
   perLiterTypedOf,
   pricePerLiter,
   reportCells,
@@ -36,7 +47,7 @@ import {
 import type { Response } from 'express';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
-import { isoDate, toD, wire } from '../common/convert';
+import { dateFromIso, isoDate, toD, wire } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { sendPdf } from '../common/pdf';
 import { sendXlsx } from '../common/xlsx';
@@ -44,6 +55,7 @@ import { ZodPipe } from '../common/zod.pipe';
 import { accountName } from '../users/rules';
 import { agentFileName, agentWorkbook, worksheetFileName, worksheetWorkbook, type FileFormat } from './worksheet-export';
 import { agentPdf, worksheetPdf } from './worksheet-pdf';
+import { describeShare, paidSharesOf, PAYOUT_INCLUDE, payoutBatchViews } from './payout-lock';
 
 /** The version in force on `date`: the latest on or before it, else the earliest. `sorted` is oldest first. */
 function inForce<T extends { effectiveFrom: Date }>(sorted: readonly T[], date: string): T | null {
@@ -78,7 +90,7 @@ export class WorksheetService {
     const uploads = await this.uploads();
     const batch = q.batchId ? (uploads.find((u) => u.id === q.batchId) ?? null) : (uploads[0] ?? null);
     if (q.batchId && !batch) throw new BadRequestException('That upload has no deposit collection report lines');
-    const empty = { setup: { customers: 0, pricelists: 0, ruleVersions: 0 }, lines: [], summary: summarizeWorksheet([]) };
+    const empty = { setup: { customers: 0, pricelists: 0, ruleVersions: 0 }, lines: [], summary: summarizeWorksheet([]), payouts: [], register: registerCounts([]), agentNames: {} };
     const options = await this.options();
     if (!batch) return { uploads, batch: null, months: [], month: null, options, ...empty };
 
@@ -92,19 +104,157 @@ export class WorksheetService {
       where: { batchId: batch.id, month, excluded: false },
       orderBy: [{ orDate: 'desc' }, { sourceRowNo: 'asc' }],
     });
-    // The upload's credit memos on these lines (same invoice and item), whatever month their CM date is in.
+    const { computed, pricelists, ruleVersions } = await this.computeLines(rows);
+    const lines = await this.withRegister(batch.id, computed, () => month);
+    const payouts = await payoutBatchViews(this.prisma, await this.prisma.commissionPayout.findMany({ where: { OR: [{ month }, { shares: { some: { month } } }] }, orderBy: { lockedAt: 'desc' }, include: PAYOUT_INCLUDE }));
+    const summary = summarizeWorksheet(lines);
+
+    return {
+      uploads,
+      batch,
+      months,
+      month,
+      setup: { customers: await this.prisma.customerAccount.count(), pricelists, ruleVersions },
+      lines,
+      summary,
+      payouts,
+      register: registerCounts(lines),
+      agentNames: await this.agentNames(lines.flatMap((l) => [l.asCode, l.ssCode, l.smCode, l.tp.code, l.sc.code, ...l.payouts.map((p) => p.code)]).filter((c): c is string => !!c)),
+      options,
+    };
+  }
+
+  /**
+   * Applies the payout register to computed lines of one upload: a share paid from the line's month shows what was
+   * paid, one paid from another month isn't paid again, and one "possibly paid before" is held until Finance confirms.
+   */
+  private async withRegister(batchId: string, computed: readonly WorksheetLine[], monthOf: (l: WorksheetLine) => string): Promise<WorksheetLine[]> {
+    const paid = await paidSharesOf(this.prisma, computed.map((l) => l.lineKey!));
+    const possibly = await this.possiblyPaid(batchId, computed);
+    return computed.map((l) => applyPayoutRegister(l, paid.get(l.lineKey!) ?? [], monthOf(l), possibly.get(l.id) ?? []));
+  }
+
+  /**
+   * Shares paid on another line with the same invoice no., item and role, whose line isn't in this upload any more:
+   * ERIC6 may have changed the line's details (customer name, quantity, amount) between uploads. By line id.
+   */
+  private async possiblyPaid(batchId: string, lines: readonly WorksheetLine[]): Promise<Map<string, PaidShare[]>> {
+    const out = new Map<string, PaidShare[]>();
+    const norm = (s: string) => s.trim().toUpperCase();
+    const invoiceNos = [...new Set(lines.map((l) => l.invoiceNo))];
+    const shares: { lineKey: string; invoiceNo: string; itemNumber: string; share: PaidShare }[] = [];
+    for (let i = 0; i < invoiceNos.length; i += 5000) {
+      const rows = await this.prisma.commissionPayoutShare.findMany({
+        where: { invoiceNo: { in: invoiceNos.slice(i, i + 5000) } },
+        select: { lineKey: true, month: true, invoiceNo: true, itemNumber: true, role: true, code: true, amount: true, components: true, payout: { select: { id: true, lockedAt: true } } },
+      });
+      for (const r of rows) {
+        shares.push({
+          lineKey: r.lineKey,
+          invoiceNo: norm(r.invoiceNo),
+          itemNumber: norm(r.itemNumber),
+          share: { payoutId: r.payout.id, month: r.month, lockedAt: r.payout.lockedAt.toISOString(), role: r.role as WorksheetPayeeRole, code: r.code, amount: toD(r.amount).toFixed(2), components: r.components as ComponentAmounts },
+        });
+      }
+    }
+    const ownKeys = new Set(lines.map((l) => l.lineKey!));
+    const others = shares.filter((s) => !ownKeys.has(s.lineKey));
+    if (!others.length) return out;
+    // A paid line that is still in this upload (any month) is a different invoice line, not a changed one.
+    const stillHere = new Set(
+      (
+        await this.prisma.collectionReportLine.findMany({
+          where: { batchId, invoiceNo: { in: [...new Set(others.map((s) => s.invoiceNo))], mode: 'insensitive' } },
+          select: { customerName: true, invoiceNo: true, invoiceDate: true, itemNumber: true, quantity: true, amount: true },
+        })
+      ).map(lineKeyOf),
+    );
+    const byInvoiceItem = new Map<string, PaidShare[]>();
+    for (const s of others) {
+      if (stillHere.has(s.lineKey)) continue;
+      const k = `${s.invoiceNo}|${s.itemNumber}`;
+      (byInvoiceItem.get(k) ?? byInvoiceItem.set(k, []).get(k)!).push(s.share);
+    }
+    for (const l of lines) {
+      const hit = byInvoiceItem.get(`${norm(l.invoiceNo)}|${norm(l.itemNumber)}`);
+      if (hit) out.set(l.id, hit);
+    }
+    return out;
+  }
+
+  /**
+   * Every month of an upload: what its worksheet owes, what was paid and what is left (the Payouts page's "By month").
+   * Computes the whole upload at once.
+   */
+  async monthsOverview(batchId?: string): Promise<PayoutMonthsView> {
+    const uploads = await this.uploads();
+    const batch = batchId ? (uploads.find((u) => u.id === batchId) ?? null) : (uploads[0] ?? null);
+    if (batchId && !batch) throw new BadRequestException('That upload has no deposit collection report lines');
+    if (!batch) return { uploads, batch: null, months: [] };
+    const rows = await this.prisma.collectionReportLine.findMany({ where: { batchId: batch.id, excluded: false } });
+    const monthById = new Map(rows.map((r) => [r.id, r.month]));
+    const { computed } = await this.computeLines(rows);
+    const lines = await this.withRegister(batch.id, computed, (l) => monthById.get(l.id)!);
+    const byMonth = new Map<string, WorksheetLine[]>();
+    for (const l of lines) {
+      const m = monthById.get(l.id)!;
+      (byMonth.get(m) ?? byMonth.set(m, []).get(m)!).push(l);
+    }
+    const months = [...byMonth.entries()].sort(([a], [b]) => (a < b ? 1 : -1)).map(([m, ls]) => monthPayoutStatus(m, ls));
+    return { uploads, batch, months };
+  }
+
+  /**
+   * The lines of an upload collected (OR/CR date) from `from` to `to`, every month, computed with the payout register
+   * applied (a weekly payout). Lines on hold owe nothing.
+   */
+  /**
+   * Agent code → name: the person in People whose code or one of whose aliases is that code (agent codes are Finance's
+   * names for people; a People record is optional, so a code may have no name).
+   */
+  async agentNames(codes: Iterable<string>): Promise<Record<string, string>> {
+    const wanted = new Set([...codes].map(agentCode));
+    if (!wanted.size) return {};
+    const out: Record<string, string> = {};
+    const people = await this.prisma.person.findMany({ select: { code: true, fullName: true, aliases: true }, orderBy: { code: 'asc' } });
+    // A person's own code wins over another person's alias.
+    for (const pass of [(p: (typeof people)[number]) => [p.code], (p: (typeof people)[number]) => p.aliases])
+      for (const p of people) for (const c of pass(p).map(agentCode)) if (wanted.has(c) && !(c in out)) out[c] = p.fullName;
+    return out;
+  }
+
+  async linesCollected(batchId: string, from: string, to: string): Promise<WorksheetLine[]> {
+    const rows = await this.prisma.collectionReportLine.findMany({ where: { batchId, excluded: false, orDate: { gte: dateFromIso(from), lte: dateFromIso(to) } } });
+    if (!rows.length) return [];
+    const monthById = new Map(rows.map((r) => [r.id, r.month]));
+    const { computed } = await this.computeLines(rows);
+    return this.withRegister(batchId, computed, (l) => monthById.get(l.id)!);
+  }
+
+  /** The uploads with report lines (latest first), for the Payouts page. */
+  uploadsList() {
+    return this.uploads();
+  }
+
+  /** Computes report lines (of any upload) with the master data in force on their invoice dates; the payout register isn't applied. */
+  async computeLines(rows: readonly CollectionReportLine[]): Promise<{ computed: WorksheetLine[]; pricelists: number; ruleVersions: number }> {
+    // Each upload's credit memos on these lines (same invoice and item), whatever month their CM date is in.
     const memos = await this.prisma.collectionCreditMemo.findMany({
-      where: { batchId: batch.id, invoiceNo: { in: [...new Set(rows.map((r) => r.invoiceNo))] } },
+      where: { batchId: { in: [...new Set(rows.map((r) => r.batchId))] }, invoiceNo: { in: [...new Set(rows.map((r) => r.invoiceNo))] } },
       orderBy: [{ cmDate: 'asc' }, { cmNo: 'asc' }],
-      select: { invoiceNo: true, itemNumber: true, cmNo: true, cmDate: true },
+      select: { batchId: true, invoiceNo: true, itemNumber: true, cmNo: true, cmDate: true },
     });
     const memosByLine = new Map<string, { cmNo: string; cmDate: string }[]>();
     for (const m of memos) {
-      const k = `${m.invoiceNo}${m.itemNumber}`;
+      const k = `${m.batchId}${m.invoiceNo}${m.itemNumber}`;
       const list = memosByLine.get(k) ?? memosByLine.set(k, []).get(k)!;
       if (!list.some((x) => x.cmNo === m.cmNo)) list.push({ cmNo: m.cmNo, cmDate: isoDate(m.cmDate) });
     }
-    const creditMemosOf = (invoiceNo: string, itemNumber: string) => memosByLine.get(`${invoiceNo}${itemNumber}`) ?? [];
+    const carriedIds = [...new Set(rows.flatMap((r) => (r.carriedFromBatchId ? [r.carriedFromBatchId] : [])))];
+    const carriedNames = new Map(
+      carriedIds.length ? (await this.prisma.importBatch.findMany({ where: { id: { in: carriedIds } }, select: { id: true, fileName: true } })).map((b) => [b.id, b.fileName]) : [],
+    );
+    const creditMemosOf = (r: CollectionReportLine) => memosByLine.get(`${r.batchId}${r.invoiceNo}${r.itemNumber}`) ?? [];
     const inputs = rows.map((r) => {
       const cells = reportCells(
         {
@@ -126,6 +276,7 @@ export class WorksheetService {
       );
       return {
         id: r.id,
+        lineKey: lineKeyOf(r),
         invoiceDate: cells.invoiceDate,
         invoiceNo: r.invoiceNo,
         customerName: r.customerName,
@@ -144,8 +295,10 @@ export class WorksheetService {
           noPriceCommission: r.noPriceCommission,
           cmDeduction: r.cmDeduction ? toD(r.cmDeduction).toFixed() : null,
         },
-        creditMemos: creditMemosOf(r.invoiceNo, r.itemNumber),
+        creditMemos: creditMemosOf(r),
         resolution: r.resolvedReason ? { reason: r.resolvedReason, by: r.resolvedById, at: r.resolvedAt?.toISOString() ?? '' } : null,
+        carriedFrom: r.carriedFromBatchId ? (carriedNames.get(r.carriedFromBatchId) ?? 'an earlier upload (deleted)') : null,
+        paidBeforeCleared: r.paidBeforeCleared,
       };
     });
     // Who resolved: their email, not their id.
@@ -180,7 +333,7 @@ export class WorksheetService {
     const scByKey = new Map(scs.map((s) => [s.scKey, s]));
     const itemsByPricelist = new Map(pricelists.map((p) => [p.id, new Map(p.items.map((i) => [i.productKey, i]))]));
 
-    const lines = inputs.map((l) => {
+    const computed = inputs.map((l) => {
       const version = inForce(customerByKey.get(nameKey(l.customerName))?.versions ?? [], l.invoiceDate);
       const customer: WorksheetCustomer | null = version
         ? { channel: version.channel, asCode: version.asCode, ssCode: version.ssCode, smCode: version.smCode, structure: version.structure, commissionType: version.commissionType }
@@ -208,16 +361,7 @@ export class WorksheetService {
       return computeWorksheetLine(l, ctx);
     });
 
-    return {
-      uploads,
-      batch,
-      months,
-      month,
-      setup: { customers: await this.prisma.customerAccount.count(), pricelists: pricelists.length, ruleVersions: ruleVersions.length },
-      lines,
-      summary: summarizeWorksheet(lines),
-      options,
-    };
+    return { computed, pricelists: pricelists.length, ruleVersions: ruleVersions.length };
   }
 
   /**
@@ -249,7 +393,10 @@ export class WorksheetService {
     };
   }
 
-  /** Sets Finance's manual columns on many lines. A TPF no. / SC code must be in its listing. */
+  /**
+   * Sets Finance's manual columns on many lines. A TPF no. / SC code must be in its listing. A change that would alter
+   * a share already paid by a payout batch (its agent or amount) is refused: the line is computed with the change first.
+   */
   async setInputs(dto: SetWorksheetInputsDto, user: RequestUser) {
     if (dto.tpfNo && !(await this.prisma.tpfAgreement.findUnique({ where: { tpfKey: dto.tpfNo } }))) {
       throw new BadRequestException(`TPF no. ${dto.tpfNo} isn’t in the TPF Listing`);
@@ -257,9 +404,20 @@ export class WorksheetService {
     if (dto.scCode && !(await this.prisma.specialCommission.findUnique({ where: { scKey: dto.scCode } }))) {
       throw new BadRequestException(`SC code ${dto.scCode} isn’t in the Special Comm Listing`);
     }
-    const select = { id: true, tpfNo: true, scCode: true, creditApproved: true, discountOverrides: true, srpOverride: true, noPriceCommission: true, cmDeduction: true, resolvedReason: true } as const;
-    const before = await this.prisma.collectionReportLine.findMany({ where: { id: { in: dto.lineIds } }, select });
-    if (before.length !== dto.lineIds.length) throw new BadRequestException('Some of those lines no longer exist. Reload the worksheet.');
+    const rows = await this.prisma.collectionReportLine.findMany({ where: { id: { in: dto.lineIds } } });
+    if (rows.length !== dto.lineIds.length) throw new BadRequestException('Some of those lines no longer exist. Reload the worksheet.');
+    const before = rows.map((r) => ({
+      id: r.id,
+      tpfNo: r.tpfNo,
+      scCode: r.scCode,
+      creditApproved: r.creditApproved,
+      discountOverrides: r.discountOverrides,
+      srpOverride: r.srpOverride,
+      noPriceCommission: r.noPriceCommission,
+      cmDeduction: r.cmDeduction,
+      resolvedReason: r.resolvedReason,
+      paidBeforeCleared: r.paidBeforeCleared,
+    }));
 
     const data: Prisma.CollectionReportLineUpdateManyMutationInput = {};
     if (dto.tpfNo !== undefined) data.tpfNo = dto.tpfNo;
@@ -268,23 +426,44 @@ export class WorksheetService {
     if (dto.srpPerLiter !== undefined) data.srpOverride = dto.srpPerLiter === null ? null : new Prisma.Decimal(dto.srpPerLiter);
     if (dto.noPriceCommission !== undefined) data.noPriceCommission = dto.noPriceCommission ?? false;
     if (dto.cmDeduction !== undefined) data.cmDeduction = dto.cmDeduction === null ? null : new Prisma.Decimal(dto.cmDeduction);
+    if (dto.clearPaidBefore !== undefined) data.paidBeforeCleared = !!dto.clearPaidBefore;
     if (dto.resolveReason !== undefined) {
       data.resolvedReason = dto.resolveReason;
       data.resolvedById = dto.resolveReason === null ? null : user.id;
       data.resolvedAt = dto.resolveReason === null ? null : new Date();
+    }
+    const discountsOf = (r: CollectionReportLine) => (dto.discounts && Object.keys(dto.discounts).length ? mergeDiscounts(r.discountOverrides, dto.discounts) : r.discountOverrides);
+
+    // Commission already paid can't change: compute the lines with a paid share as they would be after the change.
+    const paid = await paidSharesOf(this.prisma, rows.map(lineKeyOf));
+    const withPaid = rows.filter((r) => paid.has(lineKeyOf(r)));
+    if (withPaid.length) {
+      const after = withPaid.map((r): CollectionReportLine => ({
+        ...r,
+        tpfNo: dto.tpfNo !== undefined ? dto.tpfNo : r.tpfNo,
+        scCode: dto.scCode !== undefined ? dto.scCode : r.scCode,
+        creditApproved: dto.creditApproved !== undefined ? dto.creditApproved : r.creditApproved,
+        srpOverride: dto.srpPerLiter !== undefined ? (dto.srpPerLiter === null ? null : new Prisma.Decimal(dto.srpPerLiter)) : r.srpOverride,
+        noPriceCommission: dto.noPriceCommission !== undefined ? (dto.noPriceCommission ?? false) : r.noPriceCommission,
+        cmDeduction: dto.cmDeduction !== undefined ? (dto.cmDeduction === null ? null : new Prisma.Decimal(dto.cmDeduction)) : r.cmDeduction,
+        discountOverrides: (discountsOf(r) ?? null) as CollectionReportLine['discountOverrides'],
+      }));
+      const { computed } = await this.computeLines(after);
+      const altered = computed.flatMap((l) => paidSharesAltered(l, paid.get(l.lineKey!) ?? []).map((s) => `${l.invoiceNo} ${l.itemNumber}: ${describeShare(s)}`));
+      if (altered.length) {
+        throw new ConflictException(
+          `Not saved: this would change commission already paid (${altered.slice(0, 5).join('; ')}${altered.length > 5 ? `; and ${altered.length - 5} more` : ''}). Leave those lines out, or reopen that payout batch on the Payouts page first.`,
+        );
+      }
     }
 
     await this.prisma.$transaction(async (tx) => {
       if (Object.keys(data).length) await tx.collectionReportLine.updateMany({ where: { id: { in: dto.lineIds } }, data });
       // Discount flags merge into each line's own overrides (null = back to automatic).
       if (dto.discounts && Object.keys(dto.discounts).length) {
-        for (const b of before) {
-          const merged = { ...((b.discountOverrides ?? {}) as Record<string, boolean>) };
-          for (const [k, val] of Object.entries(dto.discounts)) {
-            if (val === null) delete merged[k];
-            else if (val !== undefined) merged[k] = val;
-          }
-          await tx.collectionReportLine.update({ where: { id: b.id }, data: { discountOverrides: Object.keys(merged).length ? merged : Prisma.DbNull } });
+        for (const r of rows) {
+          const merged = discountsOf(r);
+          await tx.collectionReportLine.update({ where: { id: r.id }, data: { discountOverrides: merged ?? Prisma.DbNull } });
         }
       }
       await this.audit.log(
@@ -292,9 +471,23 @@ export class WorksheetService {
         tx,
       );
     });
-    return { updated: before.length };
+    return { updated: rows.length };
   }
 }
+
+/** A line's discount overrides with `change` applied (null = back to automatic); null when none are left. */
+function mergeDiscounts(current: Prisma.JsonValue | null, change: NonNullable<SetWorksheetInputsDto['discounts']>): Record<string, boolean> | null {
+  const merged = { ...((current ?? {}) as Record<string, boolean>) };
+  for (const [k, val] of Object.entries(change)) {
+    if (val === null) delete merged[k];
+    else if (val !== undefined) merged[k] = val;
+  }
+  return Object.keys(merged).length ? merged : null;
+}
+
+/** The payout register's key of a report line (export values, not Finance's adjustments). */
+export const lineKeyOf = (r: Pick<CollectionReportLine, 'customerName' | 'invoiceNo' | 'invoiceDate' | 'itemNumber' | 'quantity' | 'amount'>) =>
+  invoiceLineKey({ customerName: r.customerName, invoiceNo: r.invoiceNo, invoiceDate: isoDate(r.invoiceDate), itemNumber: r.itemNumber, quantity: r.quantity.toString(), amount: r.amount.toString() });
 
 @Controller('commission-worksheet')
 export class WorksheetController {
@@ -329,5 +522,5 @@ export class WorksheetController {
   }
 }
 
-@Module({ controllers: [WorksheetController], providers: [WorksheetService] })
+@Module({ controllers: [WorksheetController], providers: [WorksheetService], exports: [WorksheetService] })
 export class WorksheetModule {}

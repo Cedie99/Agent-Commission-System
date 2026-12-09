@@ -21,24 +21,25 @@ import {
   type WorksheetView,
 } from '@ocs/shared';
 import { GREY, pdfDocument, pdfTable, renderPdf, signatures, type PdfCell, type PdfContent } from '../common/pdf';
-import { monthTitle, payeeLines, ROLE_LABELS, type PayeeKey } from './worksheet-export';
+import { extraName, monthTitle, nameOf, payeeLines, ROLE_LABELS, withName, type PayeeKey } from './worksheet-export';
 
 const SHORT: Record<CommissionComponent, string> = { VOLUME: 'Volume', PRICE: 'Price', LESS_TP: 'Less TP', FLOOR: 'Floor', SASI: 'SASI', AMSI: 'AMSI', TP: 'TP', SC: 'SC' };
 
 /** 1,234.50; zero and blank as "-". */
-const amount = (v: string | null | undefined) => (v == null || D(v).isZero() ? '-' : formatDecimal(v, 2));
+export const amount = (v: string | null | undefined) => (v == null || D(v).isZero() ? '-' : formatDecimal(v, 2));
 /** '2026-06-21' → '06-21-26' (Finance's date format). */
-const shortDate = (iso: string) => `${iso.slice(5, 7)}-${iso.slice(8, 10)}-${iso.slice(2, 4)}`;
+export const shortDate = (iso: string) => `${iso.slice(5, 7)}-${iso.slice(8, 10)}-${iso.slice(2, 4)}`;
 /** Manila time, as Finance reads it, wherever the server runs. */
-const prepared = (at: Date) => new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' }).format(at);
+export const prepared = (at: Date) => new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' }).format(at);
 
-const tile = (label: string, value: string, width: number | '*' = '*') => ({ width, stack: [{ text: label, color: GREY }, { text: value, fontSize: 11, bold: true }] });
-const tiles = (items: PdfContent[]) => ({ columns: items, columnGap: 10, margin: [0, 10, 0, 0] });
+export const tile = (label: string, value: string, width: number | '*' = '*') => ({ width, stack: [{ text: label, color: GREY }, { text: value, fontSize: 11, bold: true }] });
+export const tiles = (items: PdfContent[]) => ({ columns: items, columnGap: 10, margin: [0, 10, 0, 0] });
 
-/** The code paid on a line, with its amount under it (blank when nobody is). */
-function paid(code: string | null, payout: string): PdfCell {
+/** The code paid on a line, the person's name under it when known, then the amount (blank when nobody is). */
+function paid(code: string | null, payout: string, names?: Record<string, string>): PdfCell {
   if (!code) return '';
-  return { stack: [code, { text: amount(payout), alignment: 'right' }] };
+  const name = extraName(names, code);
+  return { stack: [code, ...(name ? [{ text: name, color: GREY, fontSize: 6 }] : []), { text: amount(payout), alignment: 'right' }] };
 }
 
 /** Why a line pays nothing, and Finance's reason when it was resolved. */
@@ -73,11 +74,11 @@ export function worksheetPdfDefinition(v: WorksheetView, { by, at = new Date() }
     ]),
     { text: `By agent code (${s.payees.length})`, style: 'h2' },
     pdfTable({
-      headers: ['Agent code', 'Paid as', 'Lines', ...COMMISSION_COMPONENTS.map((c) => SHORT[c]), 'Total'],
-      widths: [80, 100, 32, ...COMMISSION_COMPONENTS.map(() => '*' as const), 62],
-      numeric: [2, ...COMMISSION_COMPONENTS.map((_, i) => i + 3), COMMISSION_COMPONENTS.length + 3],
-      rows: s.payees.map((p) => [p.code, `${p.role} · ${ROLE_LABELS[p.role]}`, String(p.lines), ...COMMISSION_COMPONENTS.map((c) => amount(p.components[c])), amount(p.amount)]),
-      total: ['Total', '', '', ...COMMISSION_COMPONENTS.map((c) => amount(s.byComponent[c])), amount(s.total)],
+      headers: ['Agent code', 'Name', 'Paid as', 'Lines', ...COMMISSION_COMPONENTS.map((c) => SHORT[c]), 'Total'],
+      widths: [70, 90, 90, 30, ...COMMISSION_COMPONENTS.map(() => '*' as const), 62],
+      numeric: [3, ...COMMISSION_COMPONENTS.map((_, i) => i + 4), COMMISSION_COMPONENTS.length + 4],
+      rows: s.payees.map((p) => [p.code, nameOf(v.agentNames, p.code) ?? '', `${p.role} · ${ROLE_LABELS[p.role]}`, String(p.lines), ...COMMISSION_COMPONENTS.map((c) => amount(p.components[c])), amount(p.amount)]),
+      total: ['Total', '', '', '', ...COMMISSION_COMPONENTS.map((c) => amount(s.byComponent[c])), amount(s.total)],
     }),
     { text: `Lines (${s.lines.toLocaleString('en-US')})`, style: 'h2', pageBreak: 'before' },
     pdfTable({
@@ -92,11 +93,11 @@ export function worksheetPdfDefinition(v: WorksheetView, { by, at = new Date() }
         formatDecimal(l.liters, 2),
         formatDecimal(l.totalSales, 2),
         COMMISSION_TERM_LABELS[l.term],
-        paid(l.asCode, l.as.payout),
-        paid(l.ssCode, l.ss.payout),
-        paid(l.smCode, l.sm.payout),
-        paid(l.tp.code, l.tp.payout),
-        paid(l.sc.code, l.sc.payout),
+        paid(l.asCode, l.as.payout, v.agentNames),
+        paid(l.ssCode, l.ss.payout, v.agentNames),
+        paid(l.smCode, l.sm.payout, v.agentNames),
+        paid(l.tp.code, l.tp.payout, v.agentNames),
+        paid(l.sc.code, l.sc.payout, v.agentNames),
         amount(l.total),
         { text: onHold(l), color: l.resolution ? GREY : '#B45309' },
       ]),
@@ -115,7 +116,7 @@ export function agentPdfDefinition(v: WorksheetView, p: PayeeKey, { by, at = new
   const compTotal = (c: CommissionComponent) => sum(lines.map((l) => D(l.payout.components[c] ?? '0'))).toFixed(2);
   const total = sum(lines.map((l) => D(l.payout.amount))).toFixed(2);
   const content: PdfContent[] = [
-    { text: `Commission · ${p.code}`, style: 'title' },
+    { text: `Commission · ${withName(v.agentNames, p.code)}`, style: 'title' },
     { text: `${ROLE_LABELS[p.role]} (${p.role}) · ${month}`, style: 'sub' },
     {
       text: `Prepared ${prepared(at)}, from the deposit collection upload ${v.batch?.fileName ?? ''}. Only lines that pay this agent code are listed.`,
@@ -161,7 +162,7 @@ export function agentPdfDefinition(v: WorksheetView, p: PayeeKey, { by, at = new
     }),
     signatures(by),
   ];
-  return pdfDocument({ title: `Commission ${p.code} ${month}`, footer: `${p.code} (${p.role}) · ${month}`, content });
+  return pdfDocument({ title: `Commission ${p.code} ${month}`, footer: `${withName(v.agentNames, p.code)} (${p.role}) · ${month}`, content });
 }
 
 export const worksheetPdf = (v: WorksheetView, preparedBy?: string) => renderPdf(worksheetPdfDefinition(v, { by: preparedBy }));

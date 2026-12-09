@@ -6,9 +6,11 @@
  * One agent code's file (its lines panel → Excel) has one sheet: the lines that pay it, its share of each, and its total.
  * Values are written, not formulas. Actual days are left out on purpose: they reveal the confidential grace period, and
  * a file is easily passed on. The term is there. The PDFs (worksheet-pdf.ts) hold the same, in fewer columns.
+ * Agent codes carry the person's name (People, by code or alias: `agentNames` of the view) where one matches.
  * Every sheet ends with "Prepared by" and "Approved by" lines to sign (addSignatures), like the end of each PDF.
  */
 import {
+  agentCode,
   COMMISSION_COMPONENT_LABELS,
   COMMISSION_COMPONENTS,
   COMMISSION_TERM_LABELS,
@@ -51,6 +53,19 @@ export interface PayeeKey {
 export const worksheetFileName = (month: string, format: FileFormat = 'xlsx') => `COMMISSION WORKSHEET ${reportSheetName(month)}.${format}`;
 /** '2026-06', AGENT A as AS → "COMMISSION JUNE 2026 - AGENT A (AS).xlsx". */
 export const agentFileName = (month: string, p: PayeeKey, format: FileFormat) => `COMMISSION ${reportSheetName(month)} - ${p.code} (${p.role}).${format}`;
+/** The person's name for an agent code (People, by code or alias), or null. */
+export const nameOf = (names: Record<string, string> | undefined, code: string | null | undefined): string | null => (code && names?.[agentCode(code)]) || null;
+/** "CODE · Name", or the code when it names nobody or already is the name ("JUAN DELA CRUZ"). */
+export const withName = (names: Record<string, string> | undefined, code: string) => {
+  const n = extraName(names, code);
+  return n ? `${code} · ${n}` : code;
+};
+/** The name, unless it only repeats the code. */
+export const extraName = (names: Record<string, string> | undefined, code: string | null | undefined): string | null => {
+  const n = nameOf(names, code);
+  return n && agentCode(n) !== agentCode(code) ? n : null;
+};
+
 /** '2026-06' → "June 2026". */
 export const monthTitle = (month: string) => reportSheetName(month).toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase());
 
@@ -80,15 +95,17 @@ const cell = (kind: Kind, v: string | number | null): ExcelJS.CellValue => {
 };
 const FORMATS: Partial<Record<Kind, string>> = { date: DATE, money: ACCOUNTING, liters: LITERS };
 
-function addSheet<T>(wb: ExcelJS.Workbook, name: string, columns: Column<T>[], rows: readonly T[]): ExcelJS.Worksheet {
-  const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
+/** A sheet: optional title lines (bold, the first larger), then the table with its header frozen and filtered. */
+function addSheet<T>(wb: ExcelJS.Workbook, name: string, columns: Column<T>[], rows: readonly T[], title: readonly string[] = []): ExcelJS.Worksheet {
+  const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: title.length + 1 }] });
   ws.columns = columns.map((c) => ({ width: c.width }));
+  title.forEach((t, i) => (ws.addRow([t]).getCell(1).font = { ...FONT, bold: true, size: i === 0 ? 13 : 11 }));
   const header = ws.addRow(columns.map((c) => c.header));
   header.eachCell((c) => {
     c.font = { ...FONT, bold: true };
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF00' } };
   });
-  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
+  ws.autoFilter = { from: { row: title.length + 1, column: 1 }, to: { row: title.length + 1, column: columns.length } };
   for (const r of rows) {
     const row = ws.addRow(columns.map((c) => cell(c.kind, c.value(r))));
     row.font = FONT;
@@ -103,7 +120,7 @@ function addSheet<T>(wb: ExcelJS.Workbook, name: string, columns: Column<T>[], r
 const structureOf = (l: WorksheetLine) => (l.commissionType === 'SPECIAL' ? 'SPECIAL' : l.structure ? salesStructureLabel(l.structure) : null);
 const pricingOf = (l: WorksheetLine) => (l.pricing === null ? null : l.pricing === 'STANDARD' ? 'Standard' : 'Non-standard');
 
-const LINE_COLUMNS: Column<WorksheetLine>[] = [
+const lineColumns = (names: Record<string, string> | undefined): Column<WorksheetLine>[] => [
   { header: 'Collected', width: 11, kind: 'date', value: (l) => l.collectionDate },
   { header: 'OR no.', width: 14, kind: 'text', value: (l) => l.orNo },
   { header: 'Invoice date', width: 11, kind: 'date', value: (l) => l.invoiceDate },
@@ -120,16 +137,21 @@ const LINE_COLUMNS: Column<WorksheetLine>[] = [
   { header: 'Structure', width: 16, kind: 'text', value: structureOf },
   { header: 'Pricing', width: 12, kind: 'text', value: pricingOf },
   { header: 'AS', width: 12, kind: 'text', value: (l) => l.asCode },
+  { header: 'AS name', width: 22, kind: 'text', value: (l) => nameOf(names, l.asCode) },
   { header: 'AS commission', width: 14, kind: 'money', value: (l) => l.as.payout },
   { header: 'SS', width: 12, kind: 'text', value: (l) => l.ssCode },
+  { header: 'SS name', width: 22, kind: 'text', value: (l) => nameOf(names, l.ssCode) },
   { header: 'SS commission', width: 14, kind: 'money', value: (l) => l.ss.payout },
   { header: 'SM', width: 12, kind: 'text', value: (l) => l.smCode },
+  { header: 'SM name', width: 22, kind: 'text', value: (l) => nameOf(names, l.smCode) },
   { header: 'SM commission', width: 14, kind: 'money', value: (l) => l.sm.payout },
   { header: 'TPF no.', width: 12, kind: 'text', value: (l) => l.tpfNo },
   { header: 'TP', width: 12, kind: 'text', value: (l) => l.tp.code },
+  { header: 'TP name', width: 22, kind: 'text', value: (l) => nameOf(names, l.tp.code) },
   { header: 'TP commission', width: 14, kind: 'money', value: (l) => l.tp.payout },
   { header: 'SC code', width: 12, kind: 'text', value: (l) => l.scCode },
   { header: 'SC paid to', width: 12, kind: 'text', value: (l) => l.sc.code },
+  { header: 'SC name', width: 22, kind: 'text', value: (l) => nameOf(names, l.sc.code) },
   { header: 'SC commission', width: 14, kind: 'money', value: (l) => l.sc.payout },
   { header: 'Total commission', width: 15, kind: 'money', value: (l) => l.total },
   { header: 'On hold (pays nothing)', width: 50, kind: 'text', value: (l) => l.exceptions.map((e) => e.message).join('; ') || null },
@@ -149,6 +171,7 @@ export async function worksheetWorkbook(v: WorksheetView, preparedBy?: string): 
     AGENTS_SHEET,
     [
       { header: 'Agent code', width: 16, kind: 'text', value: (r) => r.code },
+      { header: 'Name', width: 26, kind: 'text', value: (r) => (r.total ? null : nameOf(v.agentNames, r.code)) },
       { header: 'Paid as', width: 26, kind: 'text', value: (r) => r.paidAs || null },
       { header: 'Lines', width: 8, kind: 'count', value: (r) => r.lines },
       ...COMMISSION_COMPONENTS.map((c): Column<AgentRow> => ({ header: COMMISSION_COMPONENT_LABELS[c], width: 15, kind: 'money', value: (r) => r.components[c] ?? null })),
@@ -159,7 +182,7 @@ export async function worksheetWorkbook(v: WorksheetView, preparedBy?: string): 
   agents.lastRow!.font = { ...FONT, bold: true };
   addSignatures(agents, FONT, preparedBy);
 
-  addSignatures(addSheet(wb, LINES_SHEET, LINE_COLUMNS, v.lines), FONT, preparedBy);
+  addSignatures(addSheet(wb, LINES_SHEET, lineColumns(v.agentNames), v.lines), FONT, preparedBy);
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
@@ -200,6 +223,7 @@ export async function agentWorkbook(v: WorksheetView, p: PayeeKey, preparedBy?: 
       { header: 'Commission', width: 15, kind: 'money', value: (r) => r.amount },
     ],
     rows,
+    [`COMMISSION ${reportSheetName(v.month ?? '')}`, `${withName(v.agentNames, p.code)} · ${ROLE_LABELS[p.role]} (${p.role})`],
   );
   ws.lastRow!.font = { ...FONT, bold: true };
   addSignatures(ws, FONT, preparedBy);

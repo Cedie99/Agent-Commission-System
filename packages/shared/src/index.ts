@@ -4,6 +4,7 @@ export * from './packaging';
 export * from './collection-report';
 export * from './commission-rules';
 export * from './commission-worksheet';
+export * from './commission-payouts';
 export * from './master-data';
 export * from './roles';
 export * from './settings';

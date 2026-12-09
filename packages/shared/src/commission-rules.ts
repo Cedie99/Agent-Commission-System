@@ -1,6 +1,6 @@
 /**
  * Finance's commission rules (the workbook's `Commission Reference` sheet) as one versioned document:
- * volume rates, price commission rates, SASI, AMSI, the six sales structures, the five approved discounts
+ * volume rates, price commission rates, SASI, AMSI, the six sales structures, the four approved discounts
  * and the packaging → liters table the pricelist uses. Stored as JSON (decimal STRINGS, never numbers) in
  * CommissionRuleVersion; a change is a new version from a date, never an edit of a version in use.
  *
@@ -35,8 +35,11 @@ export const COMMISSION_CODE_LABELS: Record<CommissionCode, string> = {
   NONE: 'None',
 };
 
-/** The five approved standard discounts (the sheet's dropdown columns T–X). */
-export const DISCOUNT_KEYS = ['DR_ONLY', 'PREPAID', 'MOQ', 'FCL', 'REGULAR_FCL'] as const;
+/**
+ * The approved standard discounts (the sheet's dropdown columns T–X). Finance's sheet also had MOQ (1.5%); it was
+ * dropped in the 2026-12 commission meeting (Finance doesn't use it). A stored MOQ flag or rate is ignored.
+ */
+export const DISCOUNT_KEYS = ['DR_ONLY', 'PREPAID', 'FCL', 'REGULAR_FCL'] as const;
 export type DiscountKey = (typeof DISCOUNT_KEYS)[number];
 
 const zRate = z
@@ -128,7 +131,6 @@ export const WORKBOOK_COMMISSION_RULES: CommissionRules = {
   discounts: {
     DR_ONLY: { label: 'DR ONLY', percent: '0.06' },
     PREPAID: { label: 'PREPAID', percent: '0.03' },
-    MOQ: { label: 'MOQ', percent: '0.015' },
     FCL: { label: 'FCL', percent: '0.015' },
     REGULAR_FCL: { label: 'REGULAR FCL', percent: '0.03' },
   },

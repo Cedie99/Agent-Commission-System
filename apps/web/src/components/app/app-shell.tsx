@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Building2, Calculator, ChevronRight, FileUp, Handshake, LayoutDashboard, LogOut, Scale, Settings, Tags, Upload, UserCog, Users, Wallet, type LucideIcon } from 'lucide-react';
+import { Banknote, Building2, Calculator, ChevronRight, FileUp, Handshake, LayoutDashboard, LogOut, Scale, Settings, Tags, Upload, UserCog, Users, Wallet, type LucideIcon } from 'lucide-react';
 import { commissionTeam, type Permission } from '@ocs/shared';
 import { can, getSession, isAgentView, setSession } from '@/lib/auth';
 import { cn } from '@/lib/utils';
@@ -66,9 +66,9 @@ const NAV: NavSection[] = [
   {
     section: 'Pay out',
     stage: 3,
-    hint: 'Coming next',
-    items: [],
-    upcoming: ['Payout batches', 'Statements', 'Payments'],
+    hint: 'Lock agents, then pay',
+    items: [{ to: '/payouts', label: 'Payouts', icon: Banknote, perm: 'commission:read', tag: '10' }],
+    upcoming: ['Statements', 'Payments'],
   },
   {
     section: 'Reference',
@@ -116,6 +116,7 @@ const CRUMBS: Record<string, string> = {
   'commission-rules': 'Commission rules',
   'tp-sc': 'TP & SC',
   commission: 'Commission worksheet',
+  payouts: 'Payouts',
   'price-lists': 'Price Lists',
   users: 'Users',
   rates: 'Rates & Pricelists',

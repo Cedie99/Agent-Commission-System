@@ -278,10 +278,15 @@ describe('Finance’s manual columns (overrides)', () => {
     const on = computeWorksheetLine(line({ invoiceNo: 'ORX1', amount: '9500', overrides: { discounts: { DR_ONLY: true } } }), ctx());
     expect(on.discounts.DR_ONLY).toBe(true);
     expect(on.pricing).toBe('STANDARD');
-    const off = computeWorksheetLine(line({ invoiceNo: 'DMY1', amount: '9500', overrides: { discounts: { DR_ONLY: false, MOQ: true } } }), ctx());
-    expect(off.discounts).toMatchObject({ DR_ONLY: false, MOQ: true });
-    expect(off.discountAmount).toBe('150.00'); // MOQ 1.5% of 10,000
+    const off = computeWorksheetLine(line({ invoiceNo: 'DMY1', amount: '9500', overrides: { discounts: { DR_ONLY: false, FCL: true } } }), ctx());
+    expect(off.discounts).toMatchObject({ DR_ONLY: false, FCL: true });
+    expect(off.discountAmount).toBe('150.00'); // FCL 1.5% of 10,000
     expect(off.pricing).toBe('NON_STANDARD'); // 9,500 < 9,850
+  });
+  it('ignores a stored flag for the dropped MOQ discount', () => {
+    const r = computeWorksheetLine(line({ invoiceNo: 'ORX1', overrides: { discounts: { MOQ: true } as never } }), ctx());
+    expect(Object.keys(r.discounts)).toEqual(['DR_ONLY', 'PREPAID', 'FCL', 'REGULAR_FCL']);
+    expect(r.discountAmount).toBe('0.00');
   });
   it('an SRP typed by Finance (MEMO deal) replaces the pricelist’s, even when the product isn’t in it', () => {
     const r = computeWorksheetLine(line({ overrides: { srpPerLiter: '110' } }), ctx({ srpPerLiter: null }));
@@ -333,7 +338,7 @@ describe('summarizeWorksheet', () => {
     expect(s.byRole.AS).toBe('3450.00');
     expect(s.byRole.SS).toBe('150.00');
     expect(s.total).toBe('3600.00');
-    expect(s.payees[0]).toEqual({ code: 'AGENT A', role: 'AS', lines: 2, amount: '3450.00', components: { VOLUME: '1050.00', PRICE: '2400.00' } });
+    expect(s.payees[0]).toEqual({ code: 'AGENT A', role: 'AS', lines: 2, amount: '3450.00', components: { VOLUME: '1050.00', PRICE: '2400.00' }, paidAmount: '0.00', paidLines: 0 });
     expect(s.byComponent).toMatchObject({ VOLUME: '1050.00', PRICE: '2400.00', SASI: '150.00', AMSI: '0.00', LESS_TP: '0.00' });
     expect(s.exceptions).toEqual([{ code: 'CUSTOMER_NOT_IN_LIST', lines: 1 }]);
     expect(s.resolvedLines).toBe(0);

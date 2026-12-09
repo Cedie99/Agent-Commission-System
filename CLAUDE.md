@@ -75,8 +75,8 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 
 - Shared enums live in `packages/shared/src/enums.ts` **and** `apps/api/prisma/schema.prisma`. `apps/api/test/enum-sync.test.ts` fails if they drift.
 - The sidebar (`NAV` in `components/app/app-shell.tsx`) follows the commission workflow: 1 Set up (master data, people,
-  customers, pricelists, rules, TP & SC), 2 Every month (deposit report, commission worksheet), 3 Pay out (not built,
-  listed as "soon"), then Reference and Admin. Each item is tagged with its step number; put a new page in its stage.
+  customers, pricelists, rules, TP & SC), 2 Every month (deposit report, commission worksheet), 3 Pay out (Payouts;
+  statements and payments listed as "soon"), then Reference and Admin. Each item is tagged with its step number; put a new page in its stage.
 - Roles and permissions: `PERMISSIONS` in `packages/shared/src/roles.ts`, used by `@RequirePermission()` in the API and by `can()` in the web nav.
 - Sign-in accounts: the Admin dashboard and the Users page (both use `components/app/user-dialogs.tsx`) / `apps/api/src/users` (Admin only).
   An account has an optional name (shown after signing in, printed as "Prepared by" on downloaded worksheet files). Sales and RSR team accounts must be linked to a
@@ -116,7 +116,8 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   and the master data. Pure math in `packages/shared/src/commission-worksheet.ts` (tests reproduce workbook rows);
   API `apps/api/src/worksheet`. Finance's manual columns per line (TPF no., SC code, credit approval, discount flags, SRP
   override, no price commission, less credit memo, exception resolved with a reason) are columns on `CollectionReportLine`.
-  Payees are agent codes (People records optional); "IH" is never paid.
+  Payees are agent codes (People records optional); "IH" is never paid. The page and its files show each code with the
+  name of the person in People with that code or alias (`agentNames` in the worksheet and weekly views).
   **Download Excel / Download PDF** (`GET /commission-worksheet/export.xlsx|.pdf`, `worksheet/worksheet-export.ts`,
   `worksheet/worksheet-pdf.ts`): the upload and month shown (totals by agent code, then every line); with `role` + `code`,
   only that agent code's lines and total (the Excel / PDF buttons in an agent code's lines panel). PDFs are made with
@@ -125,15 +126,32 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   (`signatures()` in `common/pdf.ts`, `addSignatures()` in `common/xlsx.ts`): Prepared by carries the downloading
   account's name (`accountName()` in `users/rules.ts`: `User.name`, else the linked person's name; never the email,
   the line is left blank instead). Approved by is left blank.
+- Payout register (menu "3 Pay out → Payouts", `commission:lock` to lock / reopen): Finance locks **agents** for payment
+  from a month of the worksheet (By agent tab), as payout batches; their unpaid shares are saved (`CommissionPayout` /
+  `CommissionPayoutShare`). A share is keyed by the invoice line (`invoiceLineKey`, the same in every upload) and role,
+  **unique in the DB**: an invoice line's share is never paid twice, from any upload, month or batch. Pure rules in
+  `packages/shared/src/commission-payouts.ts`; API `apps/api/src/worksheet/payouts.ts`. A change to a line that would
+  alter a paid share is refused (worksheet inputs and deposit report adjustments); reopening a batch deletes it, with a
+  reason, audited. A paid share on the same invoice no. + item + role whose line left the upload holds the matching line
+  ("possibly paid") until Finance confirms (`paidBeforeCleared`). The Payouts page's By month view shows each month's
+  paid / to pay. Account Specialists are paid **weekly**, never from a month (worksheet → Weekly (AS) tab,
+  `components/app/weekly-payout.tsx`, `POST /commission-payouts/weekly`; `WEEKLY_PAID_ROLES` refuses them in a month lock):
+  Monday to Sunday by collection (OR/CR) date, across months; a weekly batch keeps its week (`periodStart`/`periodEnd`)
+  and each share its line's month and a snapshot for the WEEKLY COMMISSION export. The Weekly (AS) tab and an AS's lines
+  panel download the week as Excel / PDF (`worksheet/weekly-export.ts`, `weeklyFileAgents`: to pay and already paid), with the
+  worksheet files' helpers and Prepared by / Approved by. Open questions 63–67.
+- Carry forward (`apps/api/src/worksheet/carry-forward.ts`): when a deposit report is read, each line copies Finance's
+  manual columns and adjustments from the latest earlier upload with the same `invoiceLineKey` (`carriedFromBatchId`).
+  A new manual column on `CollectionReportLine` must be added there too.
 - When adding an engine rule: add tests first (including grace/edge cases), keep explanations agent-safe, and bump `ENGINE_VERSION`.
 
 ## Not built yet (stubs/placeholders)
 
-- Locking / paying out the commission worksheet (it is computed when read; no runs, statements or payout register on
-  top of it yet). Compute Runs, Rates, Exceptions, Statements and Ledgers (the old engine) stay hidden.
+- Statements and payments on top of the payout register (a payout batch can be exported to Excel; nothing marks it as
+  disbursed yet). Compute Runs, Rates, Exceptions, Statements and Ledgers (the old engine) stay hidden.
 
 - SP_MONTHLY components (SASI, AMSI, NOVI, Chemical, RSR)
-- Statements and payout register
+- Statements (per agent, from the payout register)
 - Ledgers (SalesBond, Penalty, TPArrangement, VouchFund: tables only)
 - Microsoft Entra SSO (TODOs in `common/auth.ts` and `auth.module.ts`)
 - SM/NSM team visibility

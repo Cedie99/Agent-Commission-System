@@ -15,6 +15,7 @@ import { JobsModule } from './jobs/jobs.service';
 import { LedgersModule } from './ledgers/ledgers.module';
 import { MasterDataModule } from './master-data/master-data.module';
 import { WorksheetModule } from './worksheet/worksheet.module';
+import { PayoutsModule } from './worksheet/payouts';
 import { MyCommissionModule } from './my-commission/my-commission.module';
 import { PeopleModule } from './people/people.module';
 import { RatesModule } from './rates/rates.module';
@@ -53,6 +54,7 @@ class HealthController {
     LedgersModule,
     MasterDataModule,
     WorksheetModule,
+    PayoutsModule,
   ],
   controllers: [HealthController],
   providers: [

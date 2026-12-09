@@ -24,6 +24,8 @@ export const PERMISSIONS = {
   /** The commission worksheet. Finance and Admin only: it shows actual days, which reveal the grace period. */
   'commission:read': ['ADMIN', 'FINANCE'],
   'commission:write': ['ADMIN', 'FINANCE'],
+  /** Lock a month of the commission worksheet for payment (the payout register), or reopen one. */
+  'commission:lock': ['ADMIN', 'FINANCE'],
   'rates:read': ['ADMIN', 'FINANCE', 'SSD'],
   'rates:write': ['ADMIN', 'FINANCE'],
   'runs:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
