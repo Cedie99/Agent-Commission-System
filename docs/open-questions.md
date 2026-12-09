@@ -88,7 +88,7 @@ intact, except where the items below apply.
 | # | Question | Current behaviour | Where |
 |---|---|---|---|
 | 43 | **Should a unit price corrected by hand survive the next ERIC6 import?** | No. If the import has a different price for the same list, item, unit and date, its preview shows Updated (edited price → ERIC6 price), and committing it replaces the edited price | `planPriceListRows` in `apps/api/src/imports/parse.ts` |
-| 44 | **Which price lists belong together as a group?** The export has no group field | Only for filtering Saved prices: lists that start with the same word and come in several versions (Dealer, Distributor, SRP, %, days, size, month) are one group, with or without "DRO". Every other list is under Other price lists | `priceListGroups` in `apps/api/src/rates/price-list-groups.ts` |
+| 44 | **Which price lists belong together as a group?** The export has no group field | Only for filtering Saved prices: lists that start with the same word and come in several versions (Dealer, Distributor, SRP, %, days, size, month) are one group, with or without "DRO". Every other list is grouped with its DRO copy (same name without DRO, punctuation, (PL), PRICELIST or company endings; a DRO name ERIC6 cut short; or the only DRO / non-DRO pair with that first word), or is a group of its own, so every list has a group | `priceListGroups` in `apps/api/src/rates/price-list-groups.ts` |
 
 ## Raised by the written commission policy (2026-12-03)
 

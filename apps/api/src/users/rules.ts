@@ -19,3 +19,11 @@ export function accountProblem(change: AccountChange, self: { isSelf: boolean })
   if (self.isSelf && !change.isActive) return "You can't disable your own account.";
   return null;
 }
+
+/**
+ * The person's name for an account ("Prepared by" on downloaded files, the name shown after signing in): the name the
+ * Admin gave it, else the linked person's name, else null. Never the email: Prepared by is left blank instead.
+ */
+export function accountName(u: { name?: string | null; person?: { fullName: string } | null }): string | null {
+  return u.name?.trim() || u.person?.fullName.trim() || null;
+}

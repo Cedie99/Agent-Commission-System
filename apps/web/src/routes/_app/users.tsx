@@ -38,6 +38,7 @@ function UsersPage() {
   };
   const cols: ColumnDef<UserView>[] = [
     { header: 'Email', accessorKey: 'email' },
+    { header: 'Name', id: 'name', accessorFn: (u) => u.name ?? '', cell: ({ getValue }) => getValue<string>() || <span className="text-muted-foreground">—</span> },
     {
       header: 'Role',
       id: 'roles',
@@ -66,7 +67,7 @@ function UsersPage() {
     <>
       <PageHeader
         title="Users"
-        description="Who can sign in and what they can do. Click a row to edit it. Role changes apply the next time the person signs in."
+        description="Who can sign in and what they can do. Click a row to edit it. Role changes apply the next time the person signs in. The name is printed as Prepared by on the commission worksheet files the person downloads (an account without a name gets a blank line, not its email)."
         actions={
           writable && (
             <Button onClick={() => setEditing(null)}>

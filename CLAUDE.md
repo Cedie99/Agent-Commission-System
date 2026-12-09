@@ -78,7 +78,8 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   customers, pricelists, rules, TP & SC), 2 Every month (deposit report, commission worksheet), 3 Pay out (Payouts;
   statements and payments listed as "soon"), then Reference and Admin. Each item is tagged with its step number; put a new page in its stage.
 - Roles and permissions: `PERMISSIONS` in `packages/shared/src/roles.ts`, used by `@RequirePermission()` in the API and by `can()` in the web nav.
-- Sign-in accounts: the Admin dashboard and the Users page (both use `components/app/user-dialogs.tsx`) / `apps/api/src/users` (Admin only). Sales and RSR team accounts must be linked to a
+- Sign-in accounts: the Admin dashboard and the Users page (both use `components/app/user-dialogs.tsx`) / `apps/api/src/users` (Admin only).
+  An account has an optional name (shown after signing in, printed as "Prepared by" on downloaded worksheet files). Sales and RSR team accounts must be linked to a
   person in People, and an Admin can't remove Admin from, or disable, their own account (`users/rules.ts`).
 - Colors: the web theme (`apps/web/src/index.css`) uses the login page's palette: brand green (`primary`, `brand`,
   `brand-deep`), `gold` accents, near-black text. Use those tokens, not hex values; red/amber/green stay for status only.
@@ -93,7 +94,9 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   Re-imports (`planPriceListRows`): an item already saved with a new effective date is UPDATED and added as a new
   version (earlier versions are never overwritten); the same date with different values is UPDATED and replaces that
   row; identical rows are skipped; items not saved yet are NEW.
-  Saved prices are filtered by group (`rates/price-list-groups.ts`): read from the list names, never a list of names in code.
+  Saved prices are filtered by group (`rates/price-list-groups.ts`): read from the list names, never a list of names in code;
+  every list is in exactly one group (a product line, a list with its DRO copy, or on its own). The Group and Price list
+  boxes are searchable (`components/ui/search-select.tsx`).
   Saved prices can be corrected by hand (`PUT /rates/erp-price-lists/items/:id/price`, `rates:write`): only the unit price,
   refused if the saved price changed meanwhile, with before/after in `AuditLog`, which is also where the "Edited" mark
   comes from (`rates/erp-prices.ts`).
@@ -114,6 +117,14 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   API `apps/api/src/worksheet`. Finance's manual columns per line (TPF no., SC code, credit approval, discount flags, SRP
   override, no price commission, less credit memo, exception resolved with a reason) are columns on `CollectionReportLine`.
   Payees are agent codes (People records optional); "IH" is never paid.
+  **Download Excel / Download PDF** (`GET /commission-worksheet/export.xlsx|.pdf`, `worksheet/worksheet-export.ts`,
+  `worksheet/worksheet-pdf.ts`): the upload and month shown (totals by agent code, then every line); with `role` + `code`,
+  only that agent code's lines and total (the Excel / PDF buttons in an agent code's lines panel). PDFs are made with
+  pdfmake (`common/pdf.ts`, A4 landscape, its own Roboto font for the ₱ sign; it may read no other file or URL). The files
+  leave out actual days (a file gets passed on). Every file ends with "Prepared by" / "Approved by" lines to sign
+  (`signatures()` in `common/pdf.ts`, `addSignatures()` in `common/xlsx.ts`): Prepared by carries the downloading
+  account's name (`accountName()` in `users/rules.ts`: `User.name`, else the linked person's name; never the email,
+  the line is left blank instead). Approved by is left blank.
 - Payout register (menu "3 Pay out → Payouts", `commission:lock` to lock / reopen): Finance locks **agents** for payment
   from a month of the worksheet (By agent tab), as payout batches; their unpaid shares are saved (`CommissionPayout` /
   `CommissionPayoutShare`). A share is keyed by the invoice line (`invoiceLineKey`, the same in every upload) and role,

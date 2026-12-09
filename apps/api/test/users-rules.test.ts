@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountProblem } from '../src/users/rules';
+import { accountName, accountProblem } from '../src/users/rules';
 
 const person = '11111111-1111-1111-1111-111111111111';
 
@@ -23,5 +23,18 @@ describe('account rules', () => {
     expect(accountProblem({ roles: ['ADMIN', 'FINANCE'], isActive: true }, { isSelf: true })).toBeNull();
     // Another Admin can still be changed or disabled.
     expect(accountProblem({ roles: ['FINANCE'], isActive: false }, { isSelf: false })).toBeNull();
+  });
+});
+
+describe('account name (Prepared by on downloaded files)', () => {
+  it('is the name the Admin gave the account', () => {
+    expect(accountName({ name: '  Sample Preparer ', person: { fullName: 'Linked Person' } })).toBe('Sample Preparer');
+  });
+
+  it('falls back to the linked person, and is never the email (Prepared by is left blank)', () => {
+    const account = { email: 'finance@example.test', person: null as { fullName: string } | null };
+    expect(accountName({ ...account, name: null, person: { fullName: 'Linked Person' } })).toBe('Linked Person');
+    expect(accountName({ ...account, name: '   ' })).toBeNull();
+    expect(accountName(account)).toBeNull();
   });
 });
