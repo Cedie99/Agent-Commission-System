@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { CustomersController, CustomersService } from './customers';
 import { MasterImportController, MasterImportService } from './import';
 import { ListsController, ListsService } from './lists';
+import { PriceFileController, PriceFileService } from './price-file';
 import { RulesController, RulesService } from './rules';
 
 /**
@@ -10,8 +11,8 @@ import { RulesController, RulesService } from './rules';
  * TP agreements and special commissions. People (and their aliases) stay in PeopleModule.
  */
 @Module({
-  controllers: [MasterImportController, CustomersController, ListsController, RulesController],
-  providers: [MasterImportService, CustomersService, ListsService, RulesService],
+  controllers: [MasterImportController, CustomersController, ListsController, PriceFileController, RulesController],
+  providers: [MasterImportService, CustomersService, ListsService, PriceFileService, RulesService],
   exports: [RulesService, MasterImportService],
 })
 export class MasterDataModule {}

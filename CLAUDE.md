@@ -111,6 +111,12 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   adds / changes / removes its items in the app, `pricelistItemFromInput` in `master-data.ts`); the rules are versioned JSON in `CommissionRuleVersion` (`packages/shared/src/commission-rules.ts`,
   seeded from Finance's Commission Reference); TPF and SC are `TpfAgreement` / `SpecialCommission`. Agent codes
   (Finance's nicknames, "IH" = in-house) are matched to `Person` by code or alias; never commit Finance's workbook.
+- Monthly price list file (Channel pricelists → Import price list file; "Import: the monthly price list file" in
+  `docs/commission-rules.md`): the company's monthly pricelist workbook (e.g. SEPT 2026 PRICELIST.xlsx) becomes a new
+  `ChannelPricelist` version from a date, a copy of a chosen version with the file's DL / DR / EU prices. Pure planner in
+  `packages/shared/src/price-list-file.ts` (columns found by header labels; anything unclear is left out and listed, never
+  guessed); API `apps/api/src/master-data/price-file.ts` (preview, then create with the preview's `planHash`, refused if
+  the result changed meanwhile). Tests use made-up sheets only: never commit the real file.
 - Commission worksheet (menu "2 Every month", `commission:read` / `commission:write`, Finance and Admin only: it shows
   actual days): Finance's Commission Computation sheet, computed on read from a month of a deposit collection upload
   and the master data. Pure math in `packages/shared/src/commission-worksheet.ts` (tests reproduce workbook rows);

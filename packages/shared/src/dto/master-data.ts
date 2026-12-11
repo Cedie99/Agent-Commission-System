@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { CHANNELS, COMMISSION_TYPES, SALES_STRUCTURES, TP_TYPES, type Channel, type CommissionType, type SalesStructure, type TpType } from '../enums';
 import { MASTER_LISTS, type MasterChange, type MasterList } from '../master-data';
 import { isDecimalString } from '../money';
+import type { PriceFilePlan } from '../price-list-file';
 import { zIsoDate } from '../zod';
 import type { ImportBatchView } from './imports';
 
@@ -216,6 +217,50 @@ export interface ChannelPricelistItemView {
   /** The prices per liter Finance typed (used only for a channel with no package price). */
   perLiterTyped: Record<Channel, string | null>;
   srp: string | null;
+}
+
+// ───────────── the monthly price list file (price-list-file.ts) ─────────────
+
+/** Form fields sent with the price list file for a preview. */
+export const PriceFilePreviewDto = z.object({
+  /** The version the new one starts as a copy of; default: the latest. */
+  copyFromId: z.string().uuid().optional(),
+  /** The new version's date (the packaging table of the rules in force then is used); default: the file's date. */
+  effectiveFrom: zIsoDate.optional(),
+});
+export type PriceFilePreviewDto = z.infer<typeof PriceFilePreviewDto>;
+
+/** Form fields sent with the price list file to create the version the preview showed. */
+export const PriceFileImportDto = z.object({
+  copyFromId: z.string().uuid().optional(),
+  effectiveFrom: zIsoDate,
+  name: z.string().trim().min(1, 'Required').max(120),
+  note: z.string().trim().max(500).optional(),
+  /** From the preview: refused if the file or the saved prices give a different result now. */
+  planHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type PriceFileImportDto = z.infer<typeof PriceFileImportDto>;
+
+export interface PriceFilePreview {
+  fileName: string;
+  /** The version the new one starts as a copy of (null: there is none yet, so it starts empty). */
+  base: ChannelPricelistView | null;
+  /** The date the preview was made for. */
+  effectiveFrom: string;
+  /** The date written in the file (or its name), if any. */
+  fileDate: string | null;
+  /** The file's name without its extension. */
+  suggestedName: string;
+  /** A version already saved from effectiveFrom (a new one can't be added on the same date). */
+  existing: ChannelPricelistView | null;
+  plan: PriceFilePlan;
+  planHash: string;
+}
+
+export interface PriceFileImportResult {
+  pricelist: ChannelPricelistView;
+  updated: number;
+  added: number;
 }
 
 // ───────────── TP agreements and special commissions ─────────────

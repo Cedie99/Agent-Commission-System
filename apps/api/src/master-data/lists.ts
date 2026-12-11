@@ -17,6 +17,8 @@ import {
   type Channel,
   type ChannelPricelistItemView,
   type ChannelPricelistView,
+  type PricelistItemInput,
+  type PricelistItemRecord,
   type ScView,
   type TpfView,
 } from '@ocs/shared';
@@ -34,6 +36,39 @@ const ItemsQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(500).default(100),
 });
+
+/** A pricelist item (as pricelistItemFromInput makes it) as the row saved for it, without its version. */
+export function pricelistItemRow(key: string, record: PricelistItemRecord) {
+  const price = (ch: Channel) => toPrismaOrNull(record.prices[ch]);
+  const typed = record.perLiterTyped && CHANNELS.some((ch) => record.perLiterTyped![ch]) ? record.perLiterTyped : null;
+  return {
+    productCode: record.productCode,
+    productKey: key,
+    description: record.description,
+    packaging: record.packaging,
+    litersPerPackage: toPrismaOrNull(record.litersPerPackage),
+    priceEU: price('EU'),
+    priceDL: price('DL'),
+    priceDR: price('DR'),
+    priceTB: price('TB'),
+    pricePL: price('PL'),
+    priceRM: price('RM'),
+    srp: toPrismaOrNull(record.srp),
+    perLiterTyped: typed ?? Prisma.DbNull,
+  };
+}
+
+/** A saved pricelist item as the input that would save it again (wire decimals). */
+export function pricelistItemInput(i: Prisma.ChannelPricelistItemGetPayload<object>): PricelistItemInput {
+  return {
+    productCode: i.productCode,
+    description: i.description,
+    packaging: i.packaging,
+    prices: { EU: wire(i.priceEU), DL: wire(i.priceDL), DR: wire(i.priceDR), TB: wire(i.priceTB), PL: wire(i.pricePL), RM: wire(i.priceRM) },
+    perLiterTyped: perLiterTypedOf(i.perLiterTyped),
+    srp: wire(i.srp),
+  };
+}
 
 @Injectable()
 export class ListsService {
@@ -134,26 +169,7 @@ export class ListsService {
     const { key, record, issues } = pricelistItemFromInput(dto, rules);
     const clash = await this.prisma.channelPricelistItem.findUnique({ where: { pricelistId_productKey: { pricelistId, productKey: key } } });
     if (clash && clash.id !== exceptItemId) throw new ConflictException(`Product ${record.productCode} is already in "${pl.name}"`);
-    const price = (ch: Channel) => toPrismaOrNull(record.prices[ch]);
-    const typed = record.perLiterTyped && CHANNELS.some((ch) => record.perLiterTyped![ch]) ? record.perLiterTyped : null;
-    return {
-      issues,
-      data: {
-        productCode: record.productCode,
-        productKey: key,
-        description: record.description,
-        packaging: record.packaging,
-        litersPerPackage: toPrismaOrNull(record.litersPerPackage),
-        priceEU: price('EU'),
-        priceDL: price('DL'),
-        priceDR: price('DR'),
-        priceTB: price('TB'),
-        pricePL: price('PL'),
-        priceRM: price('RM'),
-        srp: toPrismaOrNull(record.srp),
-        perLiterTyped: typed ?? Prisma.DbNull,
-      },
-    };
+    return { issues, data: pricelistItemRow(key, record) };
   }
 
   async addPricelistItem(pricelistId: string, dto: PricelistItemDto, user: RequestUser) {

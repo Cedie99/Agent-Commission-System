@@ -117,6 +117,41 @@ Rules, following the workbook's own lookups:
    A change is a new version from a date; a version is never edited. The term limits / grace period are not
    here: they stay in the confidential engine settings.
 
+## Import: the monthly price list file
+
+The company's monthly price list (e.g. `SEPT 2026 PRICELIST.xlsx`: COMET and PLAT sheets for C&I and small packs, per
+channel) is read into a **new Channel pricelist version** on the Channel pricelists page (**Import price list file**,
+`masterdata:write`). Nothing is saved until Finance clicks Create after the preview. Rules in
+`packages/shared/src/price-list-file.ts`; API `apps/api/src/master-data/price-file.ts`
+(`POST /channel-pricelists/import/preview`, then `POST /channel-pricelists/import`).
+
+- **Columns are found by their header labels**, never by column letter: ITEM CODE, PKG, PRODUCT / DESCRIPTION and the
+  price groups (a merged group label with a unit row under it: ₱/PKG, ₱/LITER, ₱/PC). Only each group's first column is
+  read. **Dealer → DL, Distributor → DR, EU SRP / End-User / Suggested price → EU.** Small packs: EU = SRP per piece ×
+  pieces per box (the N of "(NX…)"), only when the box price ÷ the piece price is that N. A sheet with none of these
+  columns is skipped and named in the preview (e.g. one priced by volume: 3,000 L and above, …).
+- **Dates**: the date written in the file ("SEPTEMBER 1, 2026"), else the month in the file name (day 1); Finance can
+  change it. A version already on that date is refused (delete it, or pick another date).
+- **The new version starts as a copy** of a version Finance picks (default: the latest). The file's prices replace
+  DL / DR / EU; TB / PL / RM, typed per-liter prices and saved descriptions are kept; products not in the file keep
+  their saved prices; products not saved yet are added (description from the invoices, else the file).
+- **Anything the file doesn't make clear is left out and listed, never guessed** (the "To fix by hand" list, downloadable
+  as CSV; the saved price stays):
+  - a product with no usable price: blank, "TBA", "-", 0 or text;
+  - a product listed twice with different packaging, or with different prices, that its product name doesn't settle;
+  - a package size that differs from the saved one (unless the invoices' item text names the file's size: then the
+    packaging is corrected, listed for information);
+  - an End-User price below the Dealer or Distributor price (EU not changed), or a Distributor price above the Dealer
+    price (DL and DR not changed);
+  - a package price that doesn't match the file's own price per liter by more than 2% (that price not used);
+  - a small pack whose pieces per box aren't clear (EU not set);
+  - a new product whose packaging isn't in the commission rules' packaging table (added, with no price per liter).
+- **For information** (nothing to fix): a blank / "TBA" / "-" where a price is already saved (kept), rows skipped because
+  their cells sit one column off the headers, codes with a typo, corrected packaging, and saved prices worth a look.
+  When a code is on several sheets, the brand's own sheets win (COMET codes from COMET sheets).
+- The import is audited: one `pricelist.import` entry (counts, what was left out) and `pricelist.import.changes`
+  entries with every product's before and after.
+
 ## Import: the deposit collection report
 
 There is one import: ERIC6's raw deposit collection report, uploaded exactly as exported (the `Page 1` sheet: Customer

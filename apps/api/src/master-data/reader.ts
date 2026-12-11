@@ -22,7 +22,7 @@ const norm = (s: string) => s.trim().toLowerCase();
 const MAX_ROWS = 200_000;
 
 /** Row values (1-based, sparse) → dense cells from column A. */
-const toCells = (values: unknown[]): unknown[] =>
+export const toCells = (values: unknown[]): unknown[] =>
   Array.from(values.slice(1), (v) => {
     const out = cellValue((v ?? null) as ExcelJS.CellValue);
     return typeof out === 'string' ? decodeXmlEscapes(out) : out;

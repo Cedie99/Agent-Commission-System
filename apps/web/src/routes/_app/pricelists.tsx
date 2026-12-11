@@ -1,10 +1,11 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { FileUp, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { CHANNEL_LABELS, CHANNELS, formatDecimal, type Channel, type ChannelPricelistItemView, type ChannelPricelistView } from '@ocs/shared';
 import { Pills } from '@/components/app/master-data-ui';
+import { PriceFileImportDialog } from '@/components/app/price-file-import';
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -38,6 +39,7 @@ function PricelistsPage() {
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState<ChannelPricelistItemView | 'new' | null>(null);
   const list = versions.data ?? [];
   const current = list.find((p) => p.id === chosen) ?? list[0];
@@ -112,8 +114,9 @@ function PricelistsPage() {
         title="Channel pricelists"
         description={
           <>
-            Finance's channel pricelist. An invoice uses the version in force on its date. When prices change, add a new version from the date they apply: it starts as a copy, and you change what changed. Price per
-            liter = price per package ÷ liters in the package (from the packaging table in{' '}
+            Finance's channel pricelist. An invoice uses the version in force on its date. When prices change, add a new version from the date they apply: it starts as a copy, and you change what changed,
+            or <b>Import price list file</b> reads the company's monthly price list (e.g. SEPT 2026 PRICELIST.xlsx) into a new version for you. Price per liter = price per package ÷ liters in the package (from
+            the packaging table in{' '}
             <Link to="/commission-rules" className="underline">
               Commission rules
             </Link>
@@ -122,9 +125,14 @@ function PricelistsPage() {
         }
         actions={
           canWrite && (
-            <Button size="sm" onClick={() => setCreating(true)}>
-              <Plus /> New version
-            </Button>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => setImporting(true)}>
+                <FileUp /> Import price list file
+              </Button>
+              <Button size="sm" onClick={() => setCreating(true)}>
+                <Plus /> New version
+              </Button>
+            </div>
           )
         }
       />
@@ -134,7 +142,7 @@ function PricelistsPage() {
           <Link to="/master-data" className="underline">
             Master data import
           </Link>{' '}
-          page, or add an empty version with New version.
+          page, import the monthly price list file with Import price list file, or add an empty version with New version.
         </Alert>
       )}
       {!!list.length && (
@@ -217,6 +225,18 @@ function PricelistsPage() {
           onClose={() => setCreating(false)}
           onCreated={(p) => {
             setCreating(false);
+            setChosen(p.id);
+            setPage(1);
+            refresh();
+          }}
+        />
+      )}
+      {importing && (
+        <PriceFileImportDialog
+          list={list}
+          onClose={() => setImporting(false)}
+          onCreated={(p) => {
+            setImporting(false);
             setChosen(p.id);
             setPage(1);
             refresh();

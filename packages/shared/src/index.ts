@@ -6,6 +6,7 @@ export * from './commission-rules';
 export * from './commission-worksheet';
 export * from './commission-payouts';
 export * from './master-data';
+export * from './price-list-file';
 export * from './roles';
 export * from './settings';
 export * from './zod';
