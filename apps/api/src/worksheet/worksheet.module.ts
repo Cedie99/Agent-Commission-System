@@ -3,8 +3,9 @@
  * upload, computed when read from the report lines and the commission master data (customers, channel
  * pricelist, commission rules, TPF / SC listings). The math is in packages/shared/src/commission-worksheet.ts.
  *
- * Each line uses the customer version, pricelist and rules version in force on its invoice date, and the
- * term limits / grace from the confidential engine settings. Finance picks the TPF no. and SC code per line
+ * Each line uses the customer version and rules version in force on its invoice date, the SRP (ERIC6 lists, channel
+ * pricelist) in force on its SO date (the Sales Register upload; rules `srpDate`), and the term limits / grace from the
+ * confidential engine settings. Finance picks the TPF no. and SC code per line
  * (stored on CollectionReportLine). Commission is totalled by agent code: a People record isn't needed.
  *
  * CONFIDENTIAL: lines carry actualDays (reveals the grace period). commission:* is Finance and Admin only.
@@ -14,6 +15,7 @@ import { BadRequestException, Body, ConflictException, Controller, Get, Injectab
 import {
   applyPayoutRegister,
   CHANNELS,
+  D,
   CommissionRules,
   computeWorksheetLine,
   agentCode,
@@ -30,16 +32,34 @@ import {
   perLiterTypedOf,
   pricePerLiter,
   reportCells,
+  erpSrpFor,
+  erpPriceKey,
+  erpListKey,
+  erpListSrp,
+  type ErpPriceRow,
+  invoiceListNames,
+  PACKAGING_MULTIPLIERS,
+  SRP_INVOICE_LIST,
+  indexErpPrices,
+  documentKey,
+  indexSalesOrders,
+  withPackagingLiters,
+  srpLookupDate,
+  srpReferenceOn,
+  similarItemSrp,
   reportMonthFromFileName,
   SetWorksheetInputsDto,
   summarizeWorksheet,
+  tpfSuggestions,
   WORKBOOK_COMMISSION_RULES,
   WorksheetExportQuery,
   WorksheetQuery,
   reportSheetName,
+  saleTeam,
   type Channel,
   type WorksheetContext,
   type WorksheetCustomer,
+  type WorksheetLineInput,
   type WorksheetOverrides,
   type WorksheetTerms,
   type WorksheetView,
@@ -90,7 +110,7 @@ export class WorksheetService {
     const uploads = await this.uploads();
     const batch = q.batchId ? (uploads.find((u) => u.id === q.batchId) ?? null) : (uploads[0] ?? null);
     if (q.batchId && !batch) throw new BadRequestException('That upload has no deposit collection report lines');
-    const empty = { setup: { customers: 0, pricelists: 0, ruleVersions: 0 }, lines: [], summary: summarizeWorksheet([]), payouts: [], register: registerCounts([]), agentNames: {} };
+    const empty = { setup: { customers: 0, pricelists: 0, ruleVersions: 0, erpPrices: 0, erpSrpChannels: [] }, lines: [], summary: summarizeWorksheet([]), payouts: [], register: registerCounts([]), agentNames: {}, unlinkedSalesmen: [] };
     const options = await this.options();
     if (!batch) return { uploads, batch: null, months: [], month: null, options, ...empty };
 
@@ -104,7 +124,7 @@ export class WorksheetService {
       where: { batchId: batch.id, month, excluded: false },
       orderBy: [{ orDate: 'desc' }, { sourceRowNo: 'asc' }],
     });
-    const { computed, pricelists, ruleVersions } = await this.computeLines(rows);
+    const { computed, pricelists, ruleVersions, erpSrpChannels, unlinkedSalesmen } = await this.computeLines(rows);
     const lines = await this.withRegister(batch.id, computed, () => month);
     const payouts = await payoutBatchViews(this.prisma, await this.prisma.commissionPayout.findMany({ where: { OR: [{ month }, { shares: { some: { month } } }] }, orderBy: { lockedAt: 'desc' }, include: PAYOUT_INCLUDE }));
     const summary = summarizeWorksheet(lines);
@@ -114,12 +134,13 @@ export class WorksheetService {
       batch,
       months,
       month,
-      setup: { customers: await this.prisma.customerAccount.count(), pricelists, ruleVersions },
+      setup: { customers: await this.prisma.customerAccount.count(), pricelists, ruleVersions, erpPrices: await this.prisma.erpPriceListItem.count(), erpSrpChannels },
       lines,
       summary,
       payouts,
       register: registerCounts(lines),
       agentNames: await this.agentNames(lines.flatMap((l) => [l.asCode, l.ssCode, l.smCode, l.tp.code, l.sc.code, ...l.payouts.map((p) => p.code)]).filter((c): c is string => !!c)),
+      unlinkedSalesmen,
       options,
     };
   }
@@ -237,7 +258,9 @@ export class WorksheetService {
   }
 
   /** Computes report lines (of any upload) with the master data in force on their invoice dates; the payout register isn't applied. */
-  async computeLines(rows: readonly CollectionReportLine[]): Promise<{ computed: WorksheetLine[]; pricelists: number; ruleVersions: number }> {
+  async computeLines(
+    rows: readonly CollectionReportLine[],
+  ): Promise<{ computed: WorksheetLine[]; pricelists: number; ruleVersions: number; erpSrpChannels: string[]; unlinkedSalesmen: WorksheetView['unlinkedSalesmen'] }> {
     // Each upload's credit memos on these lines (same invoice and item), whatever month their CM date is in.
     const memos = await this.prisma.collectionCreditMemo.findMany({
       where: { batchId: { in: [...new Set(rows.map((r) => r.batchId))] }, invoiceNo: { in: [...new Set(rows.map((r) => r.invoiceNo))] } },
@@ -277,6 +300,8 @@ export class WorksheetService {
       return {
         id: r.id,
         lineKey: lineKeyOf(r),
+        packaging: cells.packaging,
+        priceList: r.priceList,
         invoiceDate: cells.invoiceDate,
         invoiceNo: r.invoiceNo,
         customerName: r.customerName,
@@ -306,18 +331,52 @@ export class WorksheetService {
     const resolvers = new Map((await this.prisma.user.findMany({ where: { id: { in: resolverIds } }, select: { id: true, email: true } })).map((u) => [u.id, u.email]));
     for (const l of inputs) if (l.resolution?.by) l.resolution.by = resolvers.get(l.resolution.by) ?? null;
 
+    // Each invoice line's Sales Order (the SRP date), from the Sales Register uploads in use; the latest upload of an invoice wins.
+    const invoiceKeys = [...new Set(inputs.map((l) => documentKey(l.invoiceNo)))];
+    const soRefs: Parameters<typeof indexSalesOrders>[0][number][] = [];
+    for (let i = 0; i < invoiceKeys.length; i += 5000) {
+      const found = await this.prisma.salesOrderLine.findMany({
+        where: { documentKey: { in: invoiceKeys.slice(i, i + 5000) }, batch: { type: 'SALES_ORDERS', status: 'VALIDATED' } },
+        select: { documentNo: true, itemNumber: true, soNo: true, orderDate: true, transactionCode: true, unitPrice: true, litersPerUnit: true, batch: { select: { createdAt: true } } },
+      });
+      for (const f of found)
+        soRefs.push({
+          documentNo: f.documentNo,
+          itemNumber: f.itemNumber,
+          soNo: f.soNo,
+          orderDate: isoDate(f.orderDate),
+          uploadedAt: f.batch.createdAt.toISOString(),
+          transactionCode: f.transactionCode,
+          unitPrice: wire(f.unitPrice),
+          litersPerUnit: wire(f.litersPerUnit),
+        });
+    }
+    const findSo = indexSalesOrders(soRefs);
+    for (const l of inputs) {
+      const so = findSo(l.invoiceNo, l.itemNumber);
+      // ERIC6's Liters is 0 for some items: the price is then divided by the liters of the line's packaging (12X1 → 12 L).
+      (l as WorksheetLineInput).salesOrder = so.found
+        ? { soNo: so.soNo, orderDate: so.orderDate, price: withPackagingLiters(so.price, PACKAGING_MULTIPLIERS[l.packaging], l.itemNumber) }
+        : { notFound: so.reason };
+    }
+
     const customerKeys = [...new Set(inputs.map((l) => nameKey(l.customerName)))];
     const productKeys = [...new Set(inputs.map((l) => l.itemNumber.toUpperCase()))];
     const tpfKeys = [...new Set(inputs.flatMap((l) => (l.tpfNo ? [l.tpfNo.toUpperCase()] : [])))];
     const scKeys = [...new Set(inputs.flatMap((l) => (l.scCode ? [l.scCode.toUpperCase()] : [])))];
-    const [customers, pricelists, ruleVersions, settings, tpfs, scs] = await Promise.all([
+    const [customers, pricelists, ruleVersions, settings, tpfs, scs, suggestable, agentNameRows] = await Promise.all([
       this.prisma.customerAccount.findMany({ where: { nameKey: { in: customerKeys } }, include: { versions: { orderBy: { effectiveFrom: 'asc' } } } }),
       this.prisma.channelPricelist.findMany({ orderBy: { effectiveFrom: 'asc' }, include: { items: { where: { productKey: { in: productKeys } } } } }),
       this.prisma.commissionRuleVersion.findMany({ orderBy: { effectiveFrom: 'asc' } }),
       this.prisma.engineSetting.findMany({ where: { key: { in: [...TERM_KEYS] } }, orderBy: { effectiveFrom: 'asc' } }),
       this.prisma.tpfAgreement.findMany({ where: { tpfKey: { in: tpfKeys } } }),
       this.prisma.specialCommission.findMany({ where: { scKey: { in: scKeys } } }),
+      this.prisma.tpfAgreement.findMany({ where: { active: true }, select: { tpfNo: true, type: true, customerKey: true, invoiceNo: true, active: true } }),
+      this.prisma.erpAgentName.findMany({ select: { name: true, agentCode: true } }),
     ]);
+    // ERIC6 salesman name → agent code (Master data). AS / SS / SM come from the invoice's Salesman column (decided 2026-12-17).
+    const agentCodeOfName = new Map(agentNameRows.map((n) => [n.name, n.agentCode]));
+    const codeOfName = (name: string) => agentCodeOfName.get(name) ?? null;
 
     const customerByKey = new Map(customers.map((c) => [c.nameKey, c]));
     const rules = ruleVersions.map((v) => ({ effectiveFrom: v.effectiveFrom, rules: CommissionRules.parse(v.rules) }));
@@ -332,13 +391,87 @@ export class WorksheetService {
     const tpfByKey = new Map(tpfs.map((t) => [t.tpfKey, t]));
     const scByKey = new Map(scs.map((s) => [s.scKey, s]));
     const itemsByPricelist = new Map(pricelists.map((p) => [p.id, new Map(p.items.map((i) => [i.productKey, i]))]));
+    // ERIC6 brand lists named by any rules version (srpFromErpList), e.g. "DISTRIBUTOR" for DR.
+    const suffixes = [...new Set(rules.flatMap((v) => Object.values(v.rules.srpFromErpList).filter((x): x is string => !!x && x !== SRP_INVOICE_LIST)))];
+    const erpIndex = indexErpPrices(
+      suffixes.length
+        ? (
+            await this.prisma.erpPriceListItem.findMany({
+              where: { OR: suffixes.map((sfx) => ({ priceList: { endsWith: ` ${sfx}`, mode: 'insensitive' as const } })), NOT: { priceList: { startsWith: 'DRO', mode: 'insensitive' } } },
+              select: { priceList: true, itemCode: true, unit: true, effectiveFrom: true, unitPrice: true },
+            })
+          ).map((r) => ({ priceList: r.priceList, itemCode: r.itemCode, unit: r.unit, effectiveFrom: isoDate(r.effectiveFrom), unitPrice: r.unitPrice.toFixed() }))
+        : [],
+      suffixes,
+    );
 
-    const computed = inputs.map((l) => {
+    // The lists the invoices were billed on (Price List column), for channels whose SRP is the invoice's own list or as the
+    // fallback when a product isn't in the channel's list.
+    const needInvoiceLists = rules.some((v) => v.rules.srpInvoiceListFallback || Object.values(v.rules.srpFromErpList).includes(SRP_INVOICE_LIST));
+    const invoiceIndex = new Map<string, ErpPriceRow[]>();
+    if (needInvoiceLists) {
+      const wanted = new Set(inputs.flatMap((l) => invoiceListNames(l.priceList)));
+      const names = (await this.prisma.erpPriceListItem.findMany({ distinct: ['priceList'], select: { priceList: true } })).map((r) => r.priceList).filter((n) => wanted.has(erpListKey(n)));
+      const listRows = names.length
+        ? await this.prisma.erpPriceListItem.findMany({ where: { priceList: { in: names } }, select: { priceList: true, itemCode: true, unit: true, effectiveFrom: true, unitPrice: true } })
+        : [];
+      for (const r of listRows) {
+        const k = erpPriceKey(r.itemCode);
+        const list = invoiceIndex.get(k) ?? invoiceIndex.set(k, []).get(k)!;
+        list.push({ priceList: r.priceList, itemCode: r.itemCode, unit: r.unit, effectiveFrom: isoDate(r.effectiveFrom), unitPrice: r.unitPrice.toFixed() });
+      }
+    }
+    const invoiceListSrpOf = (l: (typeof inputs)[number], date: string) => {
+      if (!needInvoiceLists) return undefined;
+      const liters = PACKAGING_MULTIPLIERS[l.packaging];
+      return erpListSrp(invoiceIndex.get(erpPriceKey(l.itemNumber)), invoiceListNames(l.priceList), date, l.packaging, liters);
+    };
+
+    // ERIC6 SRP per liter: the price of the unit the line was sold in (its packaging on the deposit report, e.g. "12X1" →
+    // BOX ÷ 12 L), so no channel pricelist is needed; else the unit and liters of the channel pricelist's packaging.
+    const erpSrpOf = (l: (typeof inputs)[number], date: string, item: { packaging: string | null; litersPerPackage: Prisma.Decimal | null } | undefined) => {
+      const rows = erpIndex.get(erpPriceKey(l.itemNumber));
+      const liters = PACKAGING_MULTIPLIERS[l.packaging];
+      const fromLine = liters && D(liters).gt(0) ? erpSrpFor(rows, date, l.packaging, liters) : {};
+      if (Object.keys(fromLine).length || !item) return fromLine;
+      return erpSrpFor(rows, date, item.packaging, wire(item.litersPerPackage));
+    };
+
+    // Similar items (Sales Support's SRP references) of these products, and their ERIC6 brand list prices per liter of
+    // their own package of the line's kind (a drum line: the similar item's D200 drum price ÷ 200 L).
+    const references = suffixes.length
+      ? await this.prisma.srpReference.findMany({ where: { itemKey: { in: productKeys } }, select: { itemKey: true, referenceKey: true, referenceCode: true, referenceDescription: true, effectiveFrom: true } })
+      : [];
+    const referencesByItem = new Map<string, { referenceKey: string; referenceCode: string; referenceDescription: string | null; effectiveFrom: string }[]>();
+    for (const r of references) (referencesByItem.get(r.itemKey) ?? referencesByItem.set(r.itemKey, []).get(r.itemKey)!).push({ ...r, effectiveFrom: isoDate(r.effectiveFrom) });
+    const similarItemOf = (l: (typeof inputs)[number], date: string): WorksheetContext['similarItem'] => {
+      const ref = srpReferenceOn(referencesByItem.get(l.itemNumber.toUpperCase()), date);
+      if (!ref) return null;
+      const erpSrp = similarItemSrp(erpIndex.get(ref.referenceKey), date, l.packaging, ref.referenceDescription);
+      return { itemNumber: ref.referenceCode, description: ref.referenceDescription, from: ref.effectiveFrom, erpSrp };
+    };
+
+    for (const l of inputs) {
+      const s = tpfSuggestions(l, suggestable);
+      if (s.length) (l as { tpfSuggested?: string[] }).tpfSuggested = s;
+    }
+    const computed = inputs.map((l, i) => {
       const version = inForce(customerByKey.get(nameKey(l.customerName))?.versions ?? [], l.invoiceDate);
+      // The salesman team at the time of the sale (the invoice's Salesman column), else the customer's team.
+      const team = saleTeam(rows[i]!.salesman, codeOfName);
       const customer: WorksheetCustomer | null = version
-        ? { channel: version.channel, asCode: version.asCode, ssCode: version.ssCode, smCode: version.smCode, structure: version.structure, commissionType: version.commissionType }
+        ? {
+            channel: version.channel,
+            commissionType: version.commissionType,
+            ...(team
+              ? { asCode: team.asCode, ssCode: team.ssCode, smCode: team.smCode, structure: team.structure, teamFrom: 'SALE' as const, unlinkedSalesmen: team.unlinked }
+              : { asCode: version.asCode, ssCode: version.ssCode, smCode: version.smCode, structure: version.structure, teamFrom: 'CUSTOMER' as const }),
+          }
         : null;
-      const pricelist = inForce(pricelists, l.invoiceDate);
+      const lineRules = inForce(rules, l.invoiceDate)?.rules ?? WORKBOOK_COMMISSION_RULES;
+      // Every SRP is looked up on this date (the SO date, or the invoice date: rules srpDate). None: no lookup, the line is held.
+      const srpDate = srpLookupDate(l, lineRules);
+      const pricelist = srpDate ? inForce(pricelists, srpDate) : null;
       const item = pricelist ? itemsByPricelist.get(pricelist.id)?.get(l.itemNumber.toUpperCase()) : undefined;
       const srpPerLiter = item
         ? (Object.fromEntries(
@@ -351,17 +484,29 @@ export class WorksheetService {
       const tpf = l.tpfNo ? tpfByKey.get(l.tpfNo.toUpperCase()) : undefined;
       const sc = l.scCode ? scByKey.get(l.scCode.toUpperCase()) : undefined;
       const ctx: WorksheetContext = {
-        rules: inForce(rules, l.invoiceDate)?.rules ?? WORKBOOK_COMMISSION_RULES,
+        rules: lineRules,
         terms: termsFor(l.invoiceDate),
         customer,
         srpPerLiter,
+        erpSrp: suffixes.length && srpDate ? erpSrpOf(l, srpDate, item) : undefined,
+        invoiceListSrp: srpDate ? invoiceListSrpOf(l, srpDate) : undefined,
+        similarItem: srpDate ? similarItemOf(l, srpDate) : undefined,
         tpf: tpf ? { tpfNo: tpf.tpfNo, tpCode: tpf.tpCode, amountPerLiter: wire(tpf.amountPerLiter), active: tpf.active } : null,
         sc: sc ? { scCode: sc.scCode, personCode: sc.personCode, amountPerLiter: wire(sc.amountPerLiter), active: sc.active } : null,
       };
       return computeWorksheetLine(l, ctx);
     });
 
-    return { computed, pricelists: pricelists.length, ruleVersions: ruleVersions.length };
+    const latest = rules.at(-1)?.rules.srpFromErpList ?? {};
+    const erpSrpChannels = Object.entries(latest).flatMap(([c, list]) => (list ? [c] : []));
+    // Salesman names with no agent code on held lines (the worksheet page links them).
+    const unlinked = new Map<string, number>();
+    computed.forEach((l, i) => {
+      if (!l.exceptions.some((e) => e.code === 'SALESMAN_NOT_LINKED')) return;
+      for (const n of saleTeam(rows[i]!.salesman, codeOfName)?.unlinked ?? []) unlinked.set(n, (unlinked.get(n) ?? 0) + 1);
+    });
+    const unlinkedSalesmen = [...unlinked].map(([name, lines]) => ({ name, lines })).sort((a, b) => b.lines - a.lines || a.name.localeCompare(b.name));
+    return { computed, pricelists: pricelists.length, ruleVersions: ruleVersions.length, erpSrpChannels, unlinkedSalesmen };
   }
 
   /**

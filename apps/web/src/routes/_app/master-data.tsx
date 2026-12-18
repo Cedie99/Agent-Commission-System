@@ -10,6 +10,8 @@ import {
   salesStructureLabel,
   TP_TYPE_LABELS,
   type CustomerRecord,
+  type ErpNameUse,
+  type ErpSalesmanRecord,
   type ImportBatchView,
   type MasterImportView,
   type MasterList,
@@ -43,7 +45,7 @@ const STATUS: Record<string, { label: string; tone: 'default' | 'primary' | 'suc
 const Status = ({ status }: { status: string }) => <Badge tone={STATUS[status]?.tone ?? 'default'}>{STATUS[status]?.label ?? status}</Badge>;
 
 /** The page each list is kept on after it's committed. */
-const LIST_PAGE: Record<MasterList, string> = { customers: '/customers', people: '/people', pricelist: '/pricelists', tpf: '/tp-sc', sc: '/tp-sc' };
+const LIST_PAGE: Record<MasterList, string> = { customers: '/customers', people: '/people', pricelist: '/pricelists', tpf: '/tp-sc', sc: '/tp-sc', salesmen: '/master-data' };
 
 function MasterDataPage() {
   const qc = useQueryClient();
@@ -90,7 +92,7 @@ function MasterDataPage() {
     <>
       <PageHeader
         title="Master data import"
-        description="Upload Finance's commission workbook. Its Customer List (with the AGENTS list beside it), Pricelist, TPF Listing and Special Comm Listing are read, compared with what is saved, and saved when you commit."
+        description="Upload ERIC6's Employee Master and Customer Master exports (or Finance's commission workbook). They are read, compared with what is saved, and saved when you commit. Upload again whenever ERIC6 changes."
       />
       <div className="grid gap-3 lg:grid-cols-[340px_1fr]">
         <Card>
@@ -98,15 +100,20 @@ function MasterDataPage() {
             <CardTitle>Upload</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <Field label="Commission workbook (.xlsx)">
-              <input ref={fileRef} type="file" accept=".xlsx,.xlsm" className="text-xs file:mr-2 file:rounded file:border file:border-input file:bg-card file:px-2 file:py-1" />
+            <Field label="ERIC6 export or commission workbook (.xlsm / .xlsx / .xls)">
+              <input ref={fileRef} type="file" accept=".xlsx,.xlsm,.xls" className="text-xs file:mr-2 file:rounded file:border file:border-input file:bg-card file:px-2 file:py-1" />
             </Field>
             {upload.error && <Alert>{upload.error.message}</Alert>}
             <Button onClick={() => upload.mutate()} disabled={!canWrite || upload.isPending}>
               <Upload /> {upload.isPending ? 'Uploading…' : 'Upload & compare'}
             </Button>
             <div className="text-[11px] text-muted-foreground">
-              <p>The whole workbook can be uploaded as it is (about 20 seconds to read). Other sheets are skipped. A file with only some of the sheets updates only those lists.</p>
+              <p>
+                <b>From ERIC6:</b> upload the <b>Employee Master</b> first (its salesman teams, e.g. 000007 = IN HOUSE / JOYCE MEJARITO / M. SANTOS), then the{' '}
+                <b>Customer Master</b>: each customer's channel (Customer Type), active status, and AS / SS / SM from its salesman team. Link each salesman name to
+                its agent code once, in the preview.
+              </p>
+              <p className="mt-1">Finance's whole workbook can also be uploaded as it is (about 20 seconds to read). A file with only some of the sheets updates only those lists.</p>
               <p className="mt-1">Nothing is saved until you commit, and an import never deletes anything already saved.</p>
               <p className="mt-1">A made-up example is in /samples (COMMISSION MASTER DATA (SAMPLE).xlsx).</p>
             </div>
@@ -126,7 +133,8 @@ function MasterDataPage() {
       </div>
       {deleted && (
         <Alert tone="info" className="mt-3">
-          Deleted {deleted.fileName}. Removed: {deleted.customers} customers ({deleted.customerVersions} assignments), {deleted.pricelists} pricelist, {deleted.tpf} TPF and {deleted.sc} SC records, {deleted.people} people
+          Deleted {deleted.fileName}. Removed: {deleted.customers} customers ({deleted.customerVersions} assignments), {deleted.pricelists} pricelist, {deleted.tpf} TPF and {deleted.sc} SC records,{' '}
+          {deleted.salesmen} salesman teams, {deleted.people} people
           {deleted.peopleKept ? ` (${deleted.peopleKept} kept: linked to a sign-in or used elsewhere)` : ''}.
         </Alert>
       )}
@@ -152,6 +160,7 @@ interface DeleteResult {
   pricelists: number;
   tpf: number;
   sc: number;
+  salesmen: number;
   people: number;
   peopleKept: number;
 }
@@ -179,7 +188,7 @@ function ImportDetail({ v, canWrite, onDeleted }: { v: MasterImportView; canWrit
       b.status === 'COMMITTED'
         ? `Delete "${b.fileName}" and everything it saved?
 
-The customer assignments, pricelist, TPF and SC records it saved are removed, with the customers and people it added (people linked to a sign-in are kept). Records it changed are removed, not put back to their earlier values. The commission worksheet then puts those lines on hold until the data is imported again.
+The customer assignments, pricelist, TPF and SC records and salesman teams it saved are removed, with the customers and people it added (people linked to a sign-in are kept). Records it changed are removed, not put back to their earlier values. The commission worksheet then puts those lines on hold until the data is imported again.
 
 This can't be undone.`
         : `Delete "${b.fileName}"? Nothing from it was saved.`,
@@ -216,7 +225,7 @@ This can't be undone.`
         )}
         {!busy && b.status !== 'FAILED' && (
           <>
-            <div className="mb-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
+            <div className="mb-3 grid gap-2 sm:grid-cols-3 xl:grid-cols-6">
               {v.lists.map((l) => (
                 <button
                   key={l.list}
@@ -251,6 +260,17 @@ This can't be undone.`
                 {v.unknownAgentCodes.length > 12 ? '…' : ''}
               </Alert>
             )}
+            {!!v.financeInputRows && (
+              <Alert tone="info" className="mb-3">
+                The Commission Computation sheet has <b>{v.financeInputRows.toLocaleString()}</b> lines with Finance's manual columns (TPF NO., SC CODE, credit approval,
+                discount flags, blanked price excess). Copy them onto a deposit upload with <b>Import Finance's inputs</b> on the{' '}
+                <Link to="/commission" className="underline">
+                  Commission worksheet
+                </Link>
+                ; committing this upload isn't needed for that.
+              </Alert>
+            )}
+            {b.status === 'VALIDATED' && !!v.erpNames?.length && <ErpNamesPanel v={v} canWrite={canWrite} onDone={refresh} />}
             {b.status === 'VALIDATED' && canWrite && <CommitPanel v={v} onDone={refresh} />}
             {v.commit && <CommitSummary v={v} />}
             <Tabs tabs={found.map((l) => [l.list, MASTER_LIST_LABELS[l.list]] as const)} value={tab} onChange={setTab} className="mt-3" />
@@ -259,6 +279,114 @@ This can't be undone.`
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** Share of a name's customers on its most used code below this: Finance splits them between codes. */
+const SPLIT_SHARE = 0.8;
+
+/**
+ * ERIC6 salesman names → agent codes. A customer's AS / SS / SM are its salesman team's names; each is paid under the
+ * code linked here (saved for later uploads). Prefilled with the code Finance's current assignments use most on the
+ * same customers, for Finance to check.
+ */
+function ErpNamesPanel({ v, canWrite, onDone }: { v: MasterImportView; canWrite: boolean; onDone: () => void }) {
+  const names = v.erpNames!;
+  const [codes, setCodes] = useState<Record<string, string>>(() => Object.fromEntries(names.map((n) => [n.name, n.code ?? n.suggestions[0]?.code ?? ''])));
+  const [showAll, setShowAll] = useState(false);
+  const unlinked = names.filter((n) => !n.code);
+  const save = useMutation({
+    mutationFn: async () => {
+      const list = names.filter((n) => codes[n.name]?.trim() && codes[n.name]!.trim().toUpperCase() !== n.code).map((n) => ({ name: n.name, agentCode: codes[n.name]!.trim() }));
+      if (list.length) await api('/master-data/erp-names', { method: 'PUT', json: { names: list } });
+      return api(`/master-data/imports/${v.batch.id}/reread`, { method: 'POST' });
+    },
+    onSuccess: onDone,
+  });
+  const shown = showAll || !unlinked.length ? names : unlinked;
+  const used = (n: ErpNameUse) => (['AS', 'SS', 'SM'] as const).filter((r) => n.uses[r]).map((r) => `${r} ${n.uses[r]}`).join(' · ');
+  const split = (n: ErpNameUse) => {
+    const total = n.suggestions.filter((x) => x.from === 'customers' || x.uses).reduce((t, x) => t + x.uses, 0);
+    return total > 0 && (n.suggestions[0]?.uses ?? 0) / total < SPLIT_SHARE;
+  };
+  return (
+    <div className={cn('mb-3 rounded-md border p-3', 'border-border')}>
+      <div className="mb-1 text-[13px] font-medium">ERIC6 salesman names → agent codes</div>
+      <p className="mb-2 text-xs text-muted-foreground">
+        Each customer's AS / SS / SM are the names in its ERIC6 salesman team. Commission is paid under the agent code linked to each name here (saved for every
+        later upload). {unlinked.length ? (
+          <b className="text-foreground">
+            {unlinked.length} of {names.length} names have no code: leave a name blank if it isn't a paid agent, and its customers are in house in that position (no
+            commission).
+          </b>
+        ) : (
+          `All ${names.length} names are linked.`
+        )}{' '}
+        Codes are prefilled with the one Finance's current assignments use most on the same customers; check them. <b>Split</b>: Finance pays these customers under
+        several codes, but ERIC6 gives them one name, so they will all go to the code you pick (or change the salesman in ERIC6).
+      </p>
+      <div className="max-h-[360px] overflow-auto rounded border border-border">
+        <table className="w-full text-xs">
+          <thead className="sticky top-0 bg-muted text-left">
+            <tr>
+              <th className="px-2 py-1">ERIC6 name</th>
+              <th className="px-2 py-1">Customers (as)</th>
+              <th className="px-2 py-1">Agent code</th>
+              <th className="px-2 py-1">Finance's codes on the same customers</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((n) => (
+              <tr key={n.name} className="border-t border-border">
+                <td className="px-2 py-1 font-medium">
+                  {n.name} {split(n) && <Badge tone="warning">Split</Badge>}
+                </td>
+                <td className="whitespace-nowrap px-2 py-1 text-muted-foreground">{used(n)}</td>
+                <td className="px-2 py-1">
+                  <Input
+                    className="h-7 w-36"
+                    value={codes[n.name] ?? ''}
+                    disabled={!canWrite}
+                    onChange={(e) => setCodes((c) => ({ ...c, [n.name]: e.target.value }))}
+                    placeholder="blank = in house"
+                  />
+                </td>
+                <td className="px-2 py-1">
+                  <div className="flex flex-wrap gap-1">
+                    {n.suggestions.map((x) => (
+                      <button
+                        key={x.code}
+                        type="button"
+                        disabled={!canWrite}
+                        onClick={() => setCodes((c) => ({ ...c, [n.name]: x.code }))}
+                        className="rounded border border-border px-1.5 py-0.5 hover:bg-accent"
+                        title={x.from === 'people' ? 'A person in People has this name, alias or code' : `${x.uses} of these customers have ${x.code} in Finance's saved assignments`}
+                      >
+                        {x.code} <span className="text-muted-foreground">{x.from === 'people' ? (x.uses ? `${x.uses} · People` : 'People') : x.uses}</span>
+                      </button>
+                    ))}
+                    {!n.suggestions.length && <span className="text-muted-foreground">none</span>}
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        {canWrite && (
+          <Button size="sm" onClick={() => save.mutate()} disabled={save.isPending}>
+            <Check /> {save.isPending ? 'Saving…' : 'Save codes and read the file again'}
+          </Button>
+        )}
+        {unlinked.length > 0 && unlinked.length < names.length && (
+          <button type="button" className="text-xs underline" onClick={() => setShowAll((x) => !x)}>
+            {showAll ? 'Show only names without a code' : `Show all ${names.length} names`}
+          </button>
+        )}
+        {save.error && <Alert className="w-full">{save.error.message}</Alert>}
+      </div>
+    </div>
   );
 }
 
@@ -419,7 +547,8 @@ const TAIL_COLUMNS: Col[] = [
 const RECORD_COLUMNS: Record<MasterList, Col[]> = {
   customers: [
     { header: 'Customer', id: 'name', cell: ({ row }) => rec<CustomerRecord>(row.original).name },
-    { header: 'NO#', id: 'no', cell: ({ row }) => rec<CustomerRecord>(row.original).customerNo ?? '' },
+    { header: 'NO# / code', id: 'no', cell: ({ row }) => rec<CustomerRecord>(row.original).customerNo ?? '' },
+    { header: 'Salesman', id: 'sm-code', cell: ({ row }) => rec<CustomerRecord>(row.original).salesmanCode ?? '' },
     { header: 'Channel', id: 'ch', cell: ({ row }) => rec<CustomerRecord>(row.original).channel ?? <Missing /> },
     { header: 'AS', id: 'as', cell: ({ row }) => <AgentCode code={rec<CustomerRecord>(row.original).asCode} /> },
     { header: 'SS', id: 'ss', cell: ({ row }) => <AgentCode code={rec<CustomerRecord>(row.original).ssCode} /> },
@@ -434,6 +563,7 @@ const RECORD_COLUMNS: Record<MasterList, Col[]> = {
     },
     { header: 'Comm type', id: 'ct', cell: ({ row }) => rec<CustomerRecord>(row.original).commissionType ?? <Missing /> },
     { header: 'With TP', id: 'tp', cell: ({ row }) => (rec<CustomerRecord>(row.original).withTp ? 'Yes' : '') },
+    { header: 'Active', id: 'active', cell: ({ row }) => ({ true: 'Yes', false: 'No' })[String(rec<CustomerRecord>(row.original).active) as 'true' | 'false'] ?? '' },
   ],
   people: [
     { header: 'Code', id: 'code', cell: ({ row }) => rec<PersonRecord>(row.original).code },
@@ -462,6 +592,13 @@ const RECORD_COLUMNS: Record<MasterList, Col[]> = {
     { header: 'TP', id: 'tp', cell: ({ row }) => <AgentCode code={rec<TpfRecord>(row.original).tpCode} /> },
     { header: '₱ / L', id: 'amt', cell: ({ row }) => dec(rec<TpfRecord>(row.original).amountPerLiter), meta: { numeric: true } },
     { header: 'Notes', id: 'notes', cell: ({ row }) => <span className="text-xs">{rec<TpfRecord>(row.original).notes ?? ''}</span> },
+  ],
+  salesmen: [
+    { header: 'Salesman', id: 'code', cell: ({ row }) => rec<ErpSalesmanRecord>(row.original).code },
+    { header: 'AS', id: 'as', cell: ({ row }) => rec<ErpSalesmanRecord>(row.original).asName },
+    { header: 'SS', id: 'ss', cell: ({ row }) => rec<ErpSalesmanRecord>(row.original).ssName },
+    { header: 'SM', id: 'sm', cell: ({ row }) => rec<ErpSalesmanRecord>(row.original).smName },
+    { header: 'Active', id: 'active', cell: ({ row }) => (rec<ErpSalesmanRecord>(row.original).active ? 'Yes' : 'No') },
   ],
   sc: [
     { header: 'SC code', id: 'code', cell: ({ row }) => rec<ScRecord>(row.original).scCode },

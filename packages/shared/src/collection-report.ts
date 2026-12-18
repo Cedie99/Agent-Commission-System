@@ -15,6 +15,9 @@
  *     priced under). Only the line's LATEST payment is kept — the one that completes collection — and
  *     on a tie the first in file order. That latest payment's OR/CR Date decides the report month, so
  *     a line part-paid in June and finished in July belongs to July, not June.
+ *     Payments are CR and AR receipts. TR rows (temporary receipts, e.g. a check not yet cleared) are not:
+ *     Finance's sheets never show them (Finance, 2026-12-10). A line with only TR receipts is not collected
+ *     yet and stays out of every month until its CR/AR arrives in a later upload.
  *  4. Rows are ordered by OR/CR Date, newest first, keeping file order within a date.
  *
  * Pure: no IO. Quantities and pesos are Decimal (as strings on the wire).
@@ -80,6 +83,32 @@ export function mapRawReportHeaders(headers: readonly unknown[]): { index: Recor
     else index[h] = i;
   }
   return { index, missing };
+}
+
+const blankCell = (v: unknown) => v === null || v === undefined || String(v).trim() === '';
+
+/**
+ * ERIC6's legacy .xls export of the report (e.g. CU004.xls) writes each line over two rows: first the payment half
+ * (Quantity … Price List, no Invoice No.), then the invoice half (Customer Name … Item Description, no OR No.). Checked
+ * against the .xlsx export of the same weeks (2026-12-14): the payment row belongs to the invoice row below it.
+ * Each such pair is joined into one row (numbered as its first row); rows already whole are kept as they are.
+ */
+export function joinSplitReportRows(rows: readonly [number, unknown[]][], index: Record<RawReportHeader, number>): { rows: [number, unknown[]][]; joined: number } {
+  const isPaymentHalf = (cells: unknown[]) => blankCell(cells[index['Invoice No.']]) && !blankCell(cells[index['OR No.']]);
+  const isInvoiceHalf = (cells: unknown[]) => !blankCell(cells[index['Invoice No.']]) && blankCell(cells[index['OR No.']]);
+  const out: [number, unknown[]][] = [];
+  let joined = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const [rowNo, cells] = rows[i]!;
+    const next = rows[i + 1];
+    if (next && isPaymentHalf(cells) && isInvoiceHalf(next[1])) {
+      const width = Math.max(cells.length, next[1].length);
+      out.push([rowNo, Array.from({ length: width }, (_, c) => (blankCell(next[1][c]) ? (cells[c] ?? null) : next[1][c]))]);
+      joined++;
+      i++;
+    } else out.push([rowNo, cells]);
+  }
+  return { rows: out, joined };
 }
 
 /** One parsed `Page 1` row. Text is kept exactly as exported (no trimming) because the report copies it verbatim. */
@@ -155,6 +184,8 @@ export function parseRawReportRow(rowNo: number, cells: Record<RawReportHeader, 
 }
 
 export const isCreditMemo = (orNo: string) => orNo.trim().toUpperCase().startsWith('CM');
+/** A temporary receipt (TR): not a payment; the line is collected on its CR/AR receipt. */
+export const isTemporaryReceipt = (orNo: string) => orNo.trim().toUpperCase().startsWith('TR');
 
 /** The same invoice line, whichever payment row it was repeated on. */
 const lineKey = (l: RawReportLine) =>
@@ -178,6 +209,10 @@ export interface ReportSelectionStats {
   /** CM rows in the upload (repeats of the same CM on the same line included). */
   creditMemoRows: number;
   zeroQuantityRows: number;
+  /** TR (temporary receipt) rows: not payments. Missing on uploads read before TR rows were left out. */
+  temporaryReceiptRows?: number;
+  /** Lines with only TR receipts so far: not collected yet, in no month. Missing on uploads read before then. */
+  notYetCollectedLines?: number;
   /** Earlier payments of a line (and repeats of the same line under another price list). */
   supersededRows: number;
   selected: number;
@@ -191,7 +226,8 @@ export interface ReportSelectionStats {
 export function selectReportLines(lines: readonly RawReportLine[]): { lines: SelectedReportLine[]; creditMemos: CreditMemoLine[]; stats: ReportSelectionStats } {
   const creditMemos = new Map<string, CreditMemoLine>();
   const latest = new Map<string, RawReportLine>();
-  const stats: ReportSelectionStats = { creditMemoRows: 0, zeroQuantityRows: 0, supersededRows: 0, selected: 0 };
+  const stats = { creditMemoRows: 0, zeroQuantityRows: 0, temporaryReceiptRows: 0, notYetCollectedLines: 0, supersededRows: 0, selected: 0 } satisfies Required<ReportSelectionStats>;
+  const onlyTr = new Set<string>();
   for (const l of lines) {
     const key = lineKey(l);
     if (isCreditMemo(l.orNo)) {
@@ -204,13 +240,20 @@ export function selectReportLines(lines: readonly RawReportLine[]): { lines: Sel
       stats.zeroQuantityRows++;
       continue;
     }
+    if (isTemporaryReceipt(l.orNo)) {
+      stats.temporaryReceiptRows++;
+      onlyTr.add(key);
+      continue;
+    }
     const prev = latest.get(key);
     if (!prev || l.orDate > prev.orDate) latest.set(key, l);
   }
+  for (const key of latest.keys()) onlyTr.delete(key);
+  stats.notYetCollectedLines = onlyTr.size;
   const selected = [...latest.values()].map((l) => ({ ...l, month: l.orDate.slice(0, 7) }));
   selected.sort((a, b) => a.rowNo - b.rowNo);
   stats.selected = selected.length;
-  stats.supersededRows = lines.length - stats.creditMemoRows - stats.zeroQuantityRows - selected.length;
+  stats.supersededRows = lines.length - stats.creditMemoRows - stats.zeroQuantityRows - stats.temporaryReceiptRows - selected.length;
   return { lines: selected, creditMemos: [...creditMemos.values()], stats };
 }
 

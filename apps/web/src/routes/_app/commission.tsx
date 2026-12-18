@@ -1,9 +1,10 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { AlertTriangle, Coins, Download, FileText, Lock, Search, Users } from 'lucide-react';
+import { AlertTriangle, Coins, Download, FileSpreadsheet, FileText, Lock, Search, Users } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  CHANNELS,
   COMMISSION_CODE_LABELS,
   COMMISSION_COMPONENT_LABELS,
   COMMISSION_COMPONENTS,
@@ -17,6 +18,13 @@ import {
   formatDecimal,
   salesStructureLabel,
   type DiscountKey,
+  type FinanceColumn,
+  type FinanceInputsPreview,
+  type FinanceSheetRow,
+  financeSheetColumns,
+  financeSheetTotals,
+  type FinanceInputsResult,
+  type FinanceInputsSource,
   type LockPayoutDto,
   type PayeeRef,
   type PayoutBatch,
@@ -54,7 +62,8 @@ export const Route = createFileRoute('/_app/commission')({
 });
 
 const PAGE = 200;
-type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual' | 'cm' | 'paidBefore' | 'possiblyPaid' | 'carried';
+type Filter = 'all' | 'held' | 'resolved' | 'paying' | 'manual' | 'cm' | 'paidBefore' | 'possiblyPaid' | 'carried' | 'tpfSuggested';
+const tpfSuggested = (l: WorksheetLine) => (l.tpfSuggested?.length ?? 0) > 0;
 const hasCm = (l: WorksheetLine) => (l.creditMemos?.length ?? 0) > 0;
 const paidBefore = (l: WorksheetLine) => l.register?.paid.some((s) => !s.here) ?? false;
 const isPaid = (l: WorksheetLine, role: WorksheetPayeeRole) => !!l.payouts.find((p) => p.role === role)?.paid;
@@ -171,6 +180,7 @@ function WorksheetPage() {
               </Link>
             )}
             <div className="ml-auto flex items-center gap-2">
+              {canWrite && <FinanceInputsButton batchId={v.batch.id} />}
               <Button
                 variant="outline"
                 onClick={() => save('xlsx')}
@@ -255,6 +265,65 @@ function TabLabel({ title, count }: { title: string; count?: number }) {
 }
 
 /** What needs Finance's attention this month, one line each, with a shortcut to the lines concerned. */
+/**
+ * Salesman names on this month's invoices with no agent code. AS / SS / SM are the salesman team on the invoice (the
+ * team at the time of the sale), each name paid under its agent code; a line with an unlinked name is held.
+ */
+function SalesmanLinks({ v }: { v: WorksheetView }) {
+  const qc = useQueryClient();
+  const canWrite = can('masterdata:write');
+  const [codes, setCodes] = useState<Record<string, string>>({});
+  const save = useMutation({
+    mutationFn: () =>
+      api('/master-data/erp-names', {
+        method: 'PUT',
+        json: { names: v.unlinkedSalesmen.filter((n) => codes[n.name]?.trim()).map((n) => ({ name: n.name, agentCode: codes[n.name]!.trim().toUpperCase() })) },
+      }),
+    onSuccess: () => {
+      setCodes({});
+      void qc.invalidateQueries({ queryKey: ['commission-worksheet'] });
+    },
+  });
+  const filled = v.unlinkedSalesmen.some((n) => codes[n.name]?.trim());
+  return (
+    <div>
+      <div className="flex items-center gap-2">
+        <AlertTriangle className="size-4 shrink-0" />
+        <span>
+          <b>{plural(v.unlinkedSalesmen.length, 'salesman name')}</b> on this month's invoices {v.unlinkedSalesmen.length === 1 ? 'has' : 'have'} no agent code. The salesman on
+          the invoice (at the time of the sale) gets the commission, so those lines are held until each name is linked to an agent code. A name stays linked for every upload.
+        </span>
+      </div>
+      <div className="mt-2 grid gap-1.5 pl-6 sm:grid-cols-2 lg:grid-cols-3">
+        {v.unlinkedSalesmen.map((n) => (
+          <label key={n.name} className="flex items-center gap-2 text-sm">
+            <span className="min-w-0 flex-1 truncate" title={n.name}>
+              {n.name} <span className="text-muted-foreground">({plural(n.lines, 'line')})</span>
+            </span>
+            {canWrite && (
+              <Input
+                className="h-8 w-32"
+                placeholder="Agent code"
+                value={codes[n.name] ?? ''}
+                onChange={(e) => setCodes((c) => ({ ...c, [n.name]: e.target.value }))}
+              />
+            )}
+          </label>
+        ))}
+      </div>
+      {canWrite && (
+        <div className="mt-2 flex items-center gap-2 pl-6">
+          <Button size="sm" disabled={!filled || save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? 'Saving…' : 'Link names'}
+          </Button>
+          <span className="text-xs text-muted-foreground">Use IH for a name that is in house (nobody is paid).</span>
+          {save.error && <span className="text-xs text-red-700">{(save.error as Error).message}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Notices({ v, onShow }: { v: WorksheetView; onShow: (f: Filter) => void }) {
   const [why, setWhy] = useState(false);
   const show = (f: Filter, label = 'Show lines') => (
@@ -263,16 +332,43 @@ function Notices({ v, onShow }: { v: WorksheetView; onShow: (f: Filter) => void 
     </button>
   );
   const items: React.ReactNode[] = [];
-  if (v.setup.customers === 0 || v.setup.pricelists === 0) {
+  if (v.setup.customers === 0) {
     items.push(
       <Alert key="setup" tone="warning">
-        {v.setup.customers === 0 ? 'No customers yet. ' : ''}
-        {v.setup.pricelists === 0 ? 'No channel pricelist yet. ' : ''}
-        Import them on the{' '}
+        No customers yet. Upload ERIC6's Employee Master, then its Customer Master, on the{' '}
         <Link to="/master-data" className="underline">
           Master data import
         </Link>{' '}
         page; until then every line is on hold.
+      </Alert>,
+    );
+  }
+  // SRPs: from ERIC6 price lists for the channels set so in the rules; other channels need the channel pricelist.
+  const noErpPrices = v.setup.erpSrpChannels.length > 0 && v.setup.erpPrices === 0;
+  const pricelistChannels = v.setup.pricelists === 0 ? CHANNELS.filter((c) => c !== 'RM' && !v.setup.erpSrpChannels.includes(c)) : [];
+  if (noErpPrices || pricelistChannels.length) {
+    items.push(
+      <Alert key="srp" tone="warning">
+        {noErpPrices ? (
+          <>
+            No ERIC6 price lists yet: upload the Price List Item export on the{' '}
+            <Link to="/price-lists" className="underline">
+              Price Lists
+            </Link>{' '}
+            page.{' '}
+          </>
+        ) : null}
+        {pricelistChannels.length ? (
+          <>
+            {pricelistChannels.join(', ')} {pricelistChannels.length === 1 ? 'has' : 'have'} no SRP source: choose an ERIC6 list for{' '}
+            {pricelistChannels.length === 1 ? 'it' : 'them'} on the{' '}
+            <Link to="/commission-rules" className="underline">
+              Commission rules
+            </Link>{' '}
+            page (Where the SRP comes from).{' '}
+          </>
+        ) : null}
+        Until then those lines are on hold.
       </Alert>,
     );
   }
@@ -312,11 +408,41 @@ function Notices({ v, onShow }: { v: WorksheetView; onShow: (f: Filter) => void 
                     </Link>
                     )
                   </>
+                ) : e.code === 'MISSING_SO_DATE' ? (
+                  <>
+                    {' '}
+                    (upload on{' '}
+                    <Link to="/sales-orders" className="underline">
+                      Sales orders
+                    </Link>
+                    )
+                  </>
                 ) : null}
               </li>
             ))}
           </ul>
         )}
+      </Alert>,
+    );
+  }
+  if (v.unlinkedSalesmen.length > 0) {
+    items.push(
+      <Alert key="salesmen" tone="warning">
+        <SalesmanLinks v={v} />
+      </Alert>,
+    );
+  }
+  const suggested = v.lines.filter(tpfSuggested).length;
+  if (suggested > 0) {
+    items.push(
+      <Alert key="tpf" tone="info">
+        <div className="flex flex-wrap items-center gap-2">
+          <span>
+            <b>{plural(suggested, 'line')} without a TPF no.</b> {suggested > 1 ? 'belong' : 'belongs'} to customers with a recurring TP agreement. Check them and set the TPF in one
+            click (a recurring TPF doesn't apply to every line, open question 75).
+          </span>
+          {show('tpfSuggested', 'Review')}
+        </div>
       </Alert>,
     );
   }
@@ -668,28 +794,22 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
   });
   const lines = all.filter((r) => show === 'all' || (show === 'paid' ? !!r.paid : !r.paid));
   type Row = (typeof lines)[number];
+  // Finance's per-agent sheet, column for column (financeSheetColumns), then whether the share is paid.
+  const finCols = financeSheetColumns(payee.role, lines, { confidential: true });
+  const totals = financeSheetTotals(finCols, lines);
   const cols: ColumnDef<Row>[] = [
-    { header: 'Collected', id: 'c', cell: ({ row }) => <span className="whitespace-nowrap">{fmtDate(row.original.line.collectionDate)}</span> },
+    ...finCols.map(
+      (c): ColumnDef<Row> => ({
+        id: c.key,
+        header: () => <span className="whitespace-normal text-[10px] leading-tight">{c.title}</span>,
+        meta: { numeric: c.kind !== 'text', className: c.key === 'customer' || c.key === 'product' ? 'max-w-[200px] truncate' : c.key === 'paid' ? 'font-semibold' : undefined },
+        sortingFn: c.kind === 'text' ? 'alphanumeric' : (a, b) => D(c.value(a.original) ?? '0').comparedTo(D(c.value(b.original) ?? '0')),
+        accessorFn: (r) => c.value(r),
+        cell: ({ row }) => <FinanceCell column={c} row={row.original} />,
+      }),
+    ),
     {
-      header: 'Customer / invoice',
-      id: 'cu',
-      cell: ({ row }) => (
-        <span className="flex max-w-[280px] flex-col leading-tight">
-          <span className="truncate font-medium" title={row.original.line.customerName}>
-            {row.original.line.customerName}
-          </span>
-          <span className="truncate text-[11px] text-muted-foreground" title={row.original.line.itemDescription}>
-            {row.original.line.invoiceNo} · {row.original.line.itemDescription}
-          </span>
-        </span>
-      ),
-    },
-    { header: 'Liters', id: 'l', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.line.liters} /> },
-    { header: 'Term', id: 't', cell: ({ row }) => COMMISSION_TERM_LABELS[row.original.line.term] },
-    ...componentColumns<Row>([payee.role], (r) => r.components),
-    { header: 'Commission', id: 'a', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.amount} className="font-semibold" /> },
-    {
-      header: 'Status',
+      header: 'STATUS',
       id: 'p',
       cell: ({ row }) =>
         row.original.paid ? (
@@ -701,6 +821,16 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
         ),
     },
   ];
+  const footer = (
+    <tr>
+      {finCols.map((c, i) => (
+        <td key={c.key} className={cn('px-2 py-1.5 text-[12px]', c.kind !== 'text' && 'text-right num')}>
+          {i === 0 ? 'TOTAL' : totals[c.key] === null ? '' : c.kind === 'qty' ? formatDecimal(totals[c.key]!, 2) : <Peso value={totals[c.key]!} />}
+        </td>
+      ))}
+      <td />
+    </tr>
+  );
   const open = view.lines.find((l) => l.id === openId) ?? null;
   // This agent code's lines and total, as Excel or PDF (e.g. to send to them).
   const file = useWorksheetFile();
@@ -710,7 +840,7 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
   const paidCount = all.filter((r) => r.paid).length;
   const fileHelp = `only ${payee.code}'s lines and total for ${monthLabel(view.month ?? '')}, without the days to collect, to print or send. Ends with Prepared by (your account's name) and Approved by.`;
   return (
-    <Sheet open onOpenChange={(o) => !o && onClose()} title={`${codeAndName(view.agentNames, payee.code)} · ${ROLE_LABELS[payee.role]}`} description={`${plural(all.length, 'line')} · ${monthLabel(view.month ?? '')}`} width="max-w-5xl">
+    <Sheet open onOpenChange={(o) => !o && onClose()} title={`${codeAndName(view.agentNames, payee.code)} · ${ROLE_LABELS[payee.role]}`} description={`${plural(all.length, 'line')} · ${monthLabel(view.month ?? '')}`} width="max-w-[min(98vw,1800px)]">
       <div className="mb-3 flex flex-wrap items-start gap-2">
         <div className="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-4">
           <Figure label="Total commission" strong>
@@ -761,8 +891,11 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
           Couldn’t download the {file.variables?.format === 'pdf' ? 'PDF' : 'Excel'} file: {file.error.message}
         </Alert>
       )}
-      <DataTable columns={cols} data={lines} onRowClick={(r) => setOpenId(r.line.id)} maxHeight="calc(100vh - 250px)" />
-      <p className="mt-1 text-xs text-muted-foreground">Click a line to see how its commission was computed.</p>
+      <DataTable columns={cols} data={lines} onRowClick={(r) => setOpenId(r.line.id)} maxHeight="calc(100vh - 250px)" footer={lines.length ? footer : undefined} />
+      <p className="mt-1 text-xs text-muted-foreground">
+        As Finance's sheet: "–" is nothing. Hover an SRP to see where it came from. COLLECTION PERIOD (days to collect) is on screen only, never in the files. Click a
+        line to see how its commission was computed.
+      </p>
       {open && <LineDetail line={open} view={view} onClose={() => setOpenId(null)} />}
     </Sheet>
   );
@@ -806,6 +939,11 @@ function LineFlags({ l }: { l: WorksheetLine }) {
             .join('\n')}
         >
           paid {monthLabel(l.register!.paid.find((s) => !s.here)!.month)}
+        </Badge>
+      )}
+      {tpfSuggested(l) && (
+        <Badge tone="outline" title={`Suggested TPF: ${l.tpfSuggested!.join(', ')} (the customer's recurring TP agreement). Not applied until you set it.`}>
+          TPF?
         </Badge>
       )}
       {hasManual(l) && (
@@ -856,6 +994,7 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
       if (filter === 'paidBefore' && !paidBefore(l)) return false;
       if (filter === 'possiblyPaid' && !possiblyPaidHeld(l)) return false;
       if (filter === 'carried' && !l.carriedFrom) return false;
+      if (filter === 'tpfSuggested' && !tpfSuggested(l)) return false;
       if (!k) return true;
       return [l.customerName, l.invoiceNo, l.itemNumber, l.itemDescription, l.asCode, l.ssCode, l.smCode, l.tpfNo, l.scCode, ...[l.asCode, l.ssCode, l.smCode].map((c) => agentNameOf(view.agentNames, c))].some((s) => s?.toUpperCase().includes(k));
     });
@@ -886,7 +1025,7 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
       ]
     : [];
   const totalCol: ColumnDef<WorksheetLine> = {
-    header: 'Total',
+    header: 'TOTAL COMMISSION',
     accessorKey: 'total',
     meta: { numeric: true },
     sortingFn: (a, b) => D(a.original.total).comparedTo(D(b.original.total)),
@@ -895,9 +1034,9 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
   // Compact: what a line is, who it pays and why not, readable at a glance.
   const compact: ColumnDef<WorksheetLine>[] = [
     ...pick,
-    { header: 'Collected', accessorKey: 'collectionDate', cell: ({ row }) => <span className="whitespace-nowrap">{fmtDate(row.original.collectionDate)}</span> },
+    { header: 'COLLECTION DATE', accessorKey: 'collectionDate', cell: ({ row }) => <span className="whitespace-nowrap">{fmtDate(row.original.collectionDate)}</span> },
     {
-      header: 'Customer / invoice / item',
+      header: 'CUSTOMER NAME / INVOICE REFERENCE / PRODUCT',
       accessorKey: 'customerName',
       cell: ({ row }) => {
         const l = row.original;
@@ -914,10 +1053,10 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
         );
       },
     },
-    { header: 'Liters', accessorKey: 'liters', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.liters} /> },
-    { header: 'Total sales', accessorKey: 'totalSales', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.totalSales} /> },
+    { header: 'VOLUME', accessorKey: 'liters', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.liters} /> },
+    { header: 'TOTAL SALES', accessorKey: 'totalSales', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.totalSales} /> },
     {
-      header: 'Term',
+      header: 'TERMS / COLLECTION PERIOD',
       accessorKey: 'term',
       cell: ({ row }) => (
         <span className="flex flex-col leading-tight">
@@ -926,30 +1065,60 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
         </span>
       ),
     },
-    { header: 'Ch', accessorKey: 'channel', cell: ({ row }) => row.original.channel ?? '—' },
-    { header: 'Paid to', id: 'payees', enableSorting: false, cell: ({ row }) => <PayeeChips l={row.original} names={view.agentNames} /> },
+    { header: 'SALES CHANNEL', accessorKey: 'channel', cell: ({ row }) => row.original.channel ?? '—' },
+    { header: 'COMMISSION', id: 'payees', enableSorting: false, cell: ({ row }) => <PayeeChips l={row.original} names={view.agentNames} /> },
     totalCol,
     { header: '', id: 'flags', enableSorting: false, cell: ({ row }) => <LineFlags l={row.original} /> },
   ];
-  // All columns: Finance's sheet, column for column.
+  // All columns: Finance's Commission Computation sheet, in its order and with its titles.
+  const money = (v: string | null | undefined, paid?: boolean) =>
+    v === null || v === undefined || D(v).isZero() ? (
+      <span className="text-muted-foreground">–</span>
+    ) : (
+      <span className="inline-flex items-center gap-1 whitespace-nowrap">
+        {paid && <Lock className="size-2.5 text-success" />}
+        <Peso value={v} />
+      </span>
+    );
+  const code = (c: string | null) => (c ? <span title={agentNameOf(view.agentNames, c) ?? undefined}>{c}</span> : '–');
+  const num = (header: string, id: string, get: (l: WorksheetLine) => React.ReactNode): ColumnDef<WorksheetLine> => ({ header, id, meta: { numeric: true }, cell: ({ row }) => get(row.original) });
   const sheet: ColumnDef<WorksheetLine>[] = [
     ...pick,
-    { header: 'Collected', accessorKey: 'collectionDate', cell: ({ row }) => fmtDate(row.original.collectionDate) },
-    { header: 'Invoice', accessorKey: 'invoiceNo' },
-    { header: 'Customer', accessorKey: 'customerName', meta: { className: 'max-w-[220px] truncate' } },
-    { header: 'Item', accessorKey: 'itemNumber' },
-    { header: 'Liters', accessorKey: 'liters', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.liters} /> },
-    { header: 'Amount', accessorKey: 'amount', meta: { numeric: true }, cell: ({ row }) => <Peso value={row.original.amount} /> },
-    { header: 'Days', accessorKey: 'actualDays', meta: { numeric: true } },
-    { header: 'Term', accessorKey: 'term', cell: ({ row }) => COMMISSION_TERM_LABELS[row.original.term] },
-    { header: 'Ch', accessorKey: 'channel', cell: ({ row }) => row.original.channel ?? '—' },
-    { header: 'Structure', accessorKey: 'structure', cell: ({ row }) => (row.original.commissionType === 'SPECIAL' ? 'SPECIAL' : row.original.structure ? salesStructureLabel(row.original.structure) : '—') },
-    { header: 'Pricing', accessorKey: 'pricing', cell: ({ row }) => (row.original.pricing === null ? '—' : row.original.pricing === 'STANDARD' ? 'Std' : <span className="text-muted-foreground">Non-std</span>) },
-    { header: 'AS', id: 'as', cell: ({ row }) => <Payee code={row.original.asCode} amount={row.original.as.payout} paid={isPaid(row.original, 'AS')} names={view.agentNames} /> },
-    { header: 'SS', id: 'ss', cell: ({ row }) => <Payee code={row.original.ssCode} amount={row.original.ss.payout} paid={isPaid(row.original, 'SS')} names={view.agentNames} /> },
-    { header: 'SM', id: 'sm', cell: ({ row }) => <Payee code={row.original.smCode} amount={row.original.sm.payout} paid={isPaid(row.original, 'SM')} names={view.agentNames} /> },
-    { header: 'TPF', accessorKey: 'tpfNo', cell: ({ row }) => (row.original.tpfNo ? <Payee code={row.original.tpfNo} amount={row.original.tp.payout} paid={isPaid(row.original, 'TP')} /> : '') },
-    { header: 'SC', accessorKey: 'scCode', cell: ({ row }) => (row.original.scCode ? <Payee code={row.original.scCode} amount={row.original.sc.payout} paid={isPaid(row.original, 'SC')} /> : '') },
+    { header: 'INVOICE DATE', accessorKey: 'invoiceDate', cell: ({ row }) => <span className="whitespace-nowrap">{fmtDate(row.original.invoiceDate)}</span> },
+    { header: 'INVOICE REFERENCE', accessorKey: 'invoiceNo' },
+    { header: 'CUSTOMER NAME', accessorKey: 'customerName', meta: { className: 'max-w-[220px] truncate' } },
+    { header: 'SALES CHANNEL', accessorKey: 'channel', cell: ({ row }) => row.original.channel ?? '–' },
+    { header: 'ACCOUNT SPECIALIST', id: 'asCode', cell: ({ row }) => code(row.original.asCode) },
+    { header: 'SALES SPECIALIST', id: 'ssCode', cell: ({ row }) => code(row.original.ssCode) },
+    { header: 'SALES MANAGER', id: 'smCode', cell: ({ row }) => code(row.original.smCode) },
+    { header: 'COMMISSION STRUCTURE', accessorKey: 'structure', cell: ({ row }) => (row.original.commissionType === 'SPECIAL' ? 'SPECIAL' : row.original.structure ? salesStructureLabel(row.original.structure) : '–') },
+    { header: 'PRODUCT CODE', accessorKey: 'itemNumber' },
+    { header: 'PRODUCT DESCRIPTION', accessorKey: 'itemDescription', meta: { className: 'max-w-[220px] truncate' } },
+    num('VOLUME', 'liters', (l) => <Qty value={l.liters} />),
+    num('TOTAL SALES', 'totalSales', (l) => <Peso value={l.totalSales} />),
+    num('SELLING PRICE', 'selling', (l) => (l.sellingPricePerLiter ? formatDecimal(l.sellingPricePerLiter, 2) : '–')),
+    num('SRP PER LITER', 'srp', (l) => (l.srpPerLiter ? <FinanceCell column={SRP_COLUMN} row={{ line: l, amount: l.total, components: {} }} /> : '–')),
+    { header: 'COLLECTION DATE', accessorKey: 'collectionDate', cell: ({ row }) => <span className="whitespace-nowrap">{fmtDate(row.original.collectionDate)}</span> },
+    { header: 'COLLECTION REFERENCE', accessorKey: 'orNo' },
+    num('COLLECTION PERIOD', 'days', (l) => l.actualDays),
+    { header: 'TERMS', accessorKey: 'term', cell: ({ row }) => COMMISSION_TERM_LABELS[row.original.term] },
+    { header: 'PRICING COMPLIANCE', accessorKey: 'pricing', cell: ({ row }) => (row.original.pricing === null ? '–' : row.original.pricing === 'STANDARD' ? 'STANDARD' : <span className="text-muted-foreground">NON-STANDARD</span>) },
+    num('VOL RATE', 'volRate', (l) => (l.as.volumeRate ? formatDecimal(l.as.volumeRate, 3) : '–')),
+    num('VOL AMOUNT', 'volAmount', (l) => money(l.as.volumeAmount)),
+    num('PRICE EXCESS', 'excess', (l) => money(l.as.priceExcess)),
+    num('PRICE COMMISSION RATE', 'priceRate', (l) => (l.as.priceRate ? `${D(l.as.priceRate).times(100).toFixed()}%` : '–')),
+    num('PRICE COMMISSION AMOUNT', 'priceAmount', (l) => money(l.as.priceAmount)),
+    num('TOTAL P&V COMMISSIONS', 'pv', (l) => money(l.as.total)),
+    num('LESS: TP COMMISSIONS', 'lessTp', (l) => money(l.as.lessTp)),
+    num('NET P&V COMM RECEIVABLE (AS)', 'asPaid', (l) => money(l.as.payout, isPaid(l, 'AS'))),
+    num('SASI-AMOUNT (SS)', 'sasi', (l) => money(l.payouts.find((p) => p.role === 'SS')?.components.SASI)),
+    num('AMSI-AMOUNT (SS)', 'amsiSs', (l) => money(l.payouts.find((p) => p.role === 'SS')?.components.AMSI)),
+    num('TOTAL OVERRIDE COMMISSION (SS)', 'ssPaid', (l) => money(l.ss.payout, isPaid(l, 'SS'))),
+    num('AMSI-AMOUNT (SM)', 'smPaid', (l) => money(l.sm.payout, isPaid(l, 'SM'))),
+    { header: 'TPF NO.', accessorKey: 'tpfNo', cell: ({ row }) => row.original.tpfNo ?? '' },
+    num('TP COMMISSION', 'tpPaid', (l) => money(l.tp.payout, isPaid(l, 'TP'))),
+    { header: 'SC CODE', accessorKey: 'scCode', cell: ({ row }) => row.original.scCode ?? '' },
+    num('SPECIAL COMMISSION', 'scPaid', (l) => money(l.sc.payout, isPaid(l, 'SC'))),
     totalCol,
     { header: '', id: 'flags', enableSorting: false, cell: ({ row }) => <LineFlags l={row.original} /> },
   ];
@@ -964,6 +1133,7 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
     ...(view.register.paidElsewhereLines ? ([['paidBefore', `Paid before (${view.register.paidElsewhereLines})`]] as [Filter, string][]) : []),
     ...(view.register.possiblyPaidLines ? ([['possiblyPaid', `Possibly paid (${view.register.possiblyPaidLines})`]] as [Filter, string][]) : []),
     ...(view.lines.some((l) => l.carriedFrom) ? ([['carried', `Carried forward (${count((l) => !!l.carriedFrom)})`]] as [Filter, string][]) : []),
+    ...(view.lines.some(tpfSuggested) ? ([['tpfSuggested', `TPF suggested (${count(tpfSuggested)})`]] as [Filter, string][]) : []),
   ];
 
   return (
@@ -1003,6 +1173,7 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
       <div className="mb-2">
         <Pills value={filter} onChange={setFilter} options={filters} />
       </div>
+      {canWrite && filter === 'tpfSuggested' && <TpfSuggestionsPanel view={view} lines={rows} />}
       {canWrite && selected.size > 0 && (
         <div className="mb-2 rounded-md border border-primary/30 bg-accent px-3 py-2 text-[13px]">
           <div className="mb-2 flex items-center gap-2">
@@ -1046,7 +1217,7 @@ const triValue = (t: Tri) => (t === 'auto' ? null : t === 'yes');
  */
 function InputsEditor({ lineIds, view, line, onSaved }: { lineIds: string[]; view: WorksheetView; line?: WorksheetLine; onSaved?: () => void }) {
   const save = useSaveInputs(onSaved);
-  const [tpfNo, setTpfNo] = useState(line?.tpfNo ?? '');
+  const [tpfNo, setTpfNo] = useState(line?.tpfNo ?? line?.tpfSuggested?.[0] ?? '');
   const [scCode, setScCode] = useState(line?.scCode ?? '');
   const [credit, setCredit] = useState<Tri>('');
   const [discount, setDiscount] = useState<DiscountKey>('DR_ONLY');
@@ -1074,6 +1245,7 @@ function InputsEditor({ lineIds, view, line, onSaved }: { lineIds: string[]; vie
         <Button size="sm" variant="outline" disabled={busy} onClick={() => go({ tpfNo: null })}>
           Clear
         </Button>
+        {line?.tpfSuggested?.length ? <span className="text-xs text-muted-foreground">Suggested: {line.tpfSuggested.join(', ')} (not set yet)</span> : null}
       </Row>
       <Row label="SC code">
         <Select value={scCode} onChange={(e) => setScCode(e.target.value)} className="w-80" aria-label="SC code">
@@ -1162,20 +1334,6 @@ function InputsEditor({ lineIds, view, line, onSaved }: { lineIds: string[]; vie
   );
 }
 
-function Payee({ code, amount, paid, names }: { code: string | null; amount: string; paid?: boolean; names?: Record<string, string> }) {
-  const owed = D(amount).gt(0);
-  return (
-    <span className="flex flex-col leading-tight">
-      <AgentCode code={code ?? ''} names={code ? names : undefined} />
-      {owed && (
-        <span className="flex items-center gap-0.5 text-[11px]" title={paid ? 'Paid (locked in a payout batch)' : undefined}>
-          {paid && <Lock className="size-2.5 text-success" />}
-          <Peso value={amount} />
-        </span>
-      )}
-    </span>
-  );
-}
 
 /** One line's full trace, column by column as Finance's sheet computes it; Finance can set its manual columns here. */
 function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine; view: WorksheetView; canWrite?: boolean; onClose: () => void }) {
@@ -1185,11 +1343,11 @@ function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine;
   const titles = ['Invoice and collection', 'Channel, structure and agents', 'Term and pricing', 'Account Specialist (AS)', 'Sales Specialist and Manager (SS, SM)', 'Third party and special commission (TP, SC)'];
   const rows: [string, React.ReactNode][][] = [
     [
-      ['Invoice', `${l.invoiceNo} · ${fmtDate(l.invoiceDate)}`],
-      ['Collected', `${l.orNo} · ${fmtDate(l.collectionDate)}`],
-      ['Customer', l.customerName],
-      ['Item', `${l.itemNumber} · ${l.itemDescription}`],
-      ['Liters', <Qty key="l" value={l.liters} suffix="L" />],
+      ['Invoice reference / date', `${l.invoiceNo} · ${fmtDate(l.invoiceDate)}`],
+      ['Collection reference / date', `${l.orNo} · ${fmtDate(l.collectionDate)}`],
+      ['Customer name', l.customerName],
+      ['Product code / description', `${l.itemNumber} · ${l.itemDescription}`],
+      ['Volume', <Qty key="l" value={l.liters} suffix="L" />],
       ['Amount', <Peso key="a" value={l.amount} />],
       ...(hasCm(l) ? [['Credit memos', <span key="cms">{l.creditMemos!.map((m) => `${m.cmNo} · ${fmtDate(m.cmDate)}`).join(', ')}</span>] as [string, React.ReactNode]] : []),
       ...(l.cmDeduction
@@ -1201,8 +1359,8 @@ function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine;
       ['Total sales', <span key="ts"><Peso value={l.totalSales} />{!l.cmDeduction && l.totalSales !== D(l.amount).toFixed(2) ? <span className="ml-1 text-xs text-muted-foreground">Official: Amount × 1.12 (OPC invoice)</span> : null}</span>],
     ],
     [
-      ['Channel', l.channel ?? '—'],
-      ['Sales structure', l.structure ? salesStructureLabel(l.structure) : '—'],
+      ['Sales channel', l.channel ?? '—'],
+      ['Commission structure', l.structure ? salesStructureLabel(l.structure) : '—'],
       ['Comm type', l.commissionType ?? '—'],
       ['Commission', l.commissionCode === 'SPECIAL' ? 'SPECIAL (TP and SC only)' : l.commissionCode ? COMMISSION_CODE_LABELS[l.commissionCode] : '—'],
       ...(['AS', 'SS', 'SM'] as const).map((r): [string, React.ReactNode] => {
@@ -1211,11 +1369,12 @@ function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine;
       }),
     ],
     [
-      ['Days to collect', String(l.actualDays)],
-      ['Term', COMMISSION_TERM_LABELS[l.term]],
+      ['Collection period (days)', String(l.actualDays)],
+      ['Terms', COMMISSION_TERM_LABELS[l.term]],
       ['Credit approval', <span key="ca">{yes(l.creditApproved)}{manual(ov.creditApproved != null)}</span>],
-      ['Selling price / L (total sales ÷ L)', <Peso key="s" value={l.sellingPricePerLiter} dp={4} />],
-      ['SRP / L', <span key="srp"><Peso value={l.srpPerLiter} dp={4} />{manual(!!ov.srpPerLiter)}</span>],
+      ['Selling price (total sales ÷ volume)', <Peso key="s" value={l.sellingPricePerLiter} dp={4} />],
+      ['SRP per liter', <span key="srp"><Peso value={l.srpPerLiter} dp={4} />{manual(!!ov.srpPerLiter)}<span className="ml-1 text-xs text-muted-foreground">{l.srpSource?.kind === 'ERIC6' ? `ERIC6 ${l.srpSource.list}, from ${fmtDate(l.srpSource.from)}${l.srpSource.similarTo ? ` · price of similar item ${l.srpSource.similarTo.itemNumber}${l.srpSource.similarTo.description ? ` (${l.srpSource.similarTo.description})` : ''}` : ''}` : l.srpSource?.kind === 'SO' ? soPriceText(l.srpSource) : l.srpSource?.kind === 'PRICELIST' ? 'channel pricelist' : ''}{l.srpDate ? ` · looked up on ${fmtDate(l.srpDate)}${soText(l)}` : ''}</span></span>],
+      ['Sales order', <span key="so">{l.salesOrder && 'soNo' in l.salesOrder ? `${l.salesOrder.soNo}, SO date ${fmtDate(l.salesOrder.orderDate)}` : l.salesOrder && 'notFound' in l.salesOrder ? <span className="text-muted-foreground">Not found: {l.salesOrder.notFound}</span> : '–'}</span>],
       [
         'Discounts',
         <span key="dc">
@@ -1223,39 +1382,39 @@ function LineDetail({ line: l, view, canWrite, onClose }: { line: WorksheetLine;
           {manual(Object.keys(ov.discounts ?? {}).length > 0)}
         </span>,
       ],
-      ['Discount amount', <Peso key="d" value={l.discountAmount} />],
-      ['SRP less discounts', <Peso key="sl" value={l.srpLessDiscounts} />],
-      ['Pricing', l.pricing ?? '—'],
+      ['Total discounting', <Peso key="d" value={l.discountAmount} />],
+      ['Total SRP amt price less discounts', <Peso key="sl" value={l.srpLessDiscounts} />],
+      ['Pricing compliance', l.pricing ?? '—'],
       ['Term compliance', l.termCompliance],
     ],
     [
-      ['P&V for the AS?', yes(l.as.eligible)],
-      ['AS liters', <Qty key="al" value={l.as.liters} />],
-      ['Volume rate / L', <Peso key="vr" value={l.as.volumeRate} dp={3} />],
-      ['Volume commission', <Peso key="vc" value={l.as.volumeAmount} />],
-      ['Price excess / L', <span key="pe"><Peso value={l.as.priceExcess} dp={4} />{ov.noPriceCommission ? <Badge tone="primary" className="ml-1">no price commission</Badge> : null}</span>],
-      ['Price rate', l.as.priceRate === null ? '—' : `${formatDecimal(l.as.priceRate, 2)}`],
-      ['Price commission', <Peso key="pc" value={l.as.priceAmount} />],
-      ['Total P&V', <Peso key="t" value={l.as.total} />],
-      ['Less TP', <Peso key="tp" value={l.as.lessTp} />],
-      ['Net P&V', <Peso key="n" value={l.as.net} />],
-      ['Non-Standard floor', <Peso key="f" value={l.as.nonStandardFloor} />],
-      ['AS paid', <Peso key="ap" value={l.as.payout} className="font-semibold" />],
+      ['For P&V commission? (AS)', yes(l.as.eligible)],
+      ['Vol liter sales (AS)', <Qty key="al" value={l.as.liters} />],
+      ['Volume rate', <Peso key="vr" value={l.as.volumeRate} dp={3} />],
+      ['Volume amount', <Peso key="vc" value={l.as.volumeAmount} />],
+      ['Price excess', <span key="pe"><Peso value={l.as.priceExcess} dp={4} />{ov.noPriceCommission ? <Badge tone="primary" className="ml-1">no price commission</Badge> : null}</span>],
+      ['Price commission rate', l.as.priceRate === null ? '—' : `${D(l.as.priceRate).times(100).toFixed()}%`],
+      ['Price commission amount', <Peso key="pc" value={l.as.priceAmount} />],
+      ['Total P&V commissions', <Peso key="t" value={l.as.total} />],
+      ['Less: TP commissions', <Peso key="tp" value={l.as.lessTp} />],
+      ['Net P&V commissions', <Peso key="n" value={l.as.net} />],
+      ['Non-standard V comm', <Peso key="f" value={l.as.nonStandardFloor} />],
+      ['Net P&V comm receivable (AS)', <Peso key="ap" value={l.as.payout} className="font-semibold" />],
     ],
     [
-      ['SASI? / AMSI?', `${yes(l.ss.sasi)} / ${yes(l.ss.amsi)}`],
-      ['SASI rate / L', <Peso key="sr" value={l.ss.sasiRate} />],
-      ['SASI', <Peso key="sa" value={l.ss.sasiAmount} />],
-      ['AMSI base', <Peso key="ab" value={l.ss.amsiBase} />],
-      ['AMSI (SS)', <Peso key="as" value={l.ss.amsiAmount} />],
-      ['SS paid', <Peso key="sp" value={l.ss.payout} className="font-semibold" />],
-      ['SM paid', <Peso key="mp" value={l.sm.payout} className="font-semibold" />],
+      ['For SASI? / For AMSI? (SS)', `${yes(l.ss.sasi)} / ${yes(l.ss.amsi)}`],
+      ['SASI-rate (SS)', <Peso key="sr" value={l.ss.sasiRate} />],
+      ['SASI-amount (SS)', <Peso key="sa" value={l.ss.sasiAmount} />],
+      ['Total P&V (AMSI base)', <Peso key="ab" value={l.ss.amsiBase} />],
+      ['AMSI-amount (SS)', <Peso key="as" value={l.ss.amsiAmount} />],
+      ['Total override commission (SS)', <Peso key="sp" value={l.ss.payout} className="font-semibold" />],
+      ['AMSI-amount (SM)', <Peso key="mp" value={l.sm.payout} className="font-semibold" />],
     ],
     [
       ['TPF no.', l.tpfNo ? `${l.tpfNo} → ${l.tp.code ? codeAndName(view.agentNames, l.tp.code) : '?'} · ₱${l.tp.perLiter ?? '?'}/L` : 'none'],
-      ['TP paid', <Peso key="tpp" value={l.tp.payout} className="font-semibold" />],
+      ['TP commission', <Peso key="tpp" value={l.tp.payout} className="font-semibold" />],
       ['SC code', l.scCode ? `${l.scCode} → ${l.sc.code ? codeAndName(view.agentNames, l.sc.code) : '?'} · ₱${l.sc.perLiter ?? '?'}/L` : 'none'],
-      ['SC paid', <Peso key="scp" value={l.sc.payout} className="font-semibold" />],
+      ['Special commission', <Peso key="scp" value={l.sc.payout} className="font-semibold" />],
       ['Line total', <Peso key="lt" value={l.total} className="font-semibold" />],
     ],
   ];
@@ -1428,5 +1587,217 @@ function PossiblyPaid({ line: l, canWrite }: { line: WorksheetLine; canWrite: bo
         </div>
       )}
     </Alert>
+  );
+}
+
+/**
+ * Lines without a TPF whose customer has a recurring TP agreement, grouped by the suggested TPF: one click sets it on
+ * a group. Lines with more than one possible TPF are set one by one (open the line).
+ */
+function TpfSuggestionsPanel({ view, lines }: { view: WorksheetView; lines: WorksheetLine[] }) {
+  const save = useSaveInputs();
+  const groups = useMemo(() => {
+    const byTpf = new Map<string, WorksheetLine[]>();
+    for (const l of lines) if (l.tpfSuggested?.length === 1) (byTpf.get(l.tpfSuggested[0]!) ?? byTpf.set(l.tpfSuggested[0]!, []).get(l.tpfSuggested[0]!)!).push(l);
+    return [...byTpf.entries()].sort((a, b) => b[1].length - a[1].length);
+  }, [lines]);
+  const several = lines.filter((l) => (l.tpfSuggested?.length ?? 0) > 1).length;
+  const tpfOf = (no: string) => view.options.tpfs.find((t) => t.tpfNo.toUpperCase() === no.toUpperCase());
+  return (
+    <div className="mb-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-[13px]">
+      <p className="mb-1.5 text-xs text-muted-foreground">
+        Each group is one customer's recurring TP agreement. Check the lines below, then set the TPF on the whole group, or tick only some lines and set it from the
+        selection.
+      </p>
+      <table className="w-full">
+        <tbody>
+          {groups.map(([no, ls]) => {
+            const t = tpfOf(no);
+            const customers = [...new Set(ls.map((l) => l.customerName))];
+            const pending = save.isPending && save.variables?.tpfNo === no;
+            return (
+              <tr key={no} className="border-b border-border last:border-0">
+                <td className="py-1 pr-2 font-medium">{no}</td>
+                <td className="py-1 pr-2">
+                  {t ? `${t.tpCode} · ₱${t.amountPerLiter ?? '?'}/L` : ''}
+                </td>
+                <td className="max-w-[320px] truncate py-1 pr-2 text-muted-foreground" title={customers.join(', ')}>
+                  {customers.join(', ')}
+                </td>
+                <td className="py-1 text-right">
+                  <Button size="sm" variant="outline" disabled={save.isPending} onClick={() => save.mutate({ lineIds: ls.map((l) => l.id), tpfNo: no })}>
+                    {pending ? 'Setting…' : `Set on ${plural(ls.length, 'line')}`}
+                  </Button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {several > 0 && <p className="mt-1.5 text-xs text-muted-foreground">{plural(several, 'line')} could take more than one TPF: open each line to choose.</p>}
+      {save.error && <Alert className="mt-2">{save.error.message}</Alert>}
+    </div>
+  );
+}
+
+/** Commission worksheet → Import Finance's inputs (from the Commission Computation sheet of a master data upload). */
+function FinanceInputsButton({ batchId }: { batchId: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button variant="outline" onClick={() => setOpen(true)} title="Copy Finance's TPF NO., SC CODE, credit approval, discount flags and blanked price excess from their workbook onto this upload's lines">
+        <FileSpreadsheet />
+        Import Finance's inputs
+      </Button>
+      {open && <FinanceInputsDialog batchId={batchId} onClose={() => setOpen(false)} />}
+    </>
+  );
+}
+
+const INPUT_LABELS: Record<keyof FinanceInputsPreview['counts'], string> = {
+  tpfNo: 'TPF no.',
+  scCode: 'SC code',
+  creditApproved: 'Credit approval',
+  discounts: 'Discount flags',
+  noPriceCommission: 'No price commission',
+};
+
+function FinanceInputsDialog({ batchId, onClose }: { batchId: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const sources = useQuery({ queryKey: ['finance-inputs-sources'], queryFn: () => api<FinanceInputsSource[]>('/commission-worksheet/finance-inputs/sources') });
+  const [sourceId, setSourceId] = useState<string>('');
+  const source = sourceId || sources.data?.[0]?.id || '';
+  const preview = useQuery({
+    queryKey: ['finance-inputs-preview', batchId, source],
+    queryFn: () => api<FinanceInputsPreview>('/commission-worksheet/finance-inputs/preview', { method: 'POST', json: { batchId, sourceId: source } }),
+    enabled: !!source,
+  });
+  const apply = useMutation({
+    mutationFn: () => api<FinanceInputsResult>('/commission-worksheet/finance-inputs/apply', { method: 'POST', json: { batchId, sourceId: source } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['commission-worksheet'] }),
+  });
+  const p = preview.data;
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title="Import Finance's inputs" description="From the Commission Computation sheet of Finance's workbook, onto the lines of this upload (every month)" className="max-w-2xl">
+        <div className="space-y-3 text-[13px]">
+          {sources.data && sources.data.length === 0 && (
+            <Alert tone="info">
+              No master data upload has the Commission Computation sheet yet. Upload Finance's commission workbook on the{' '}
+              <Link to="/master-data" className="underline">
+                Master data import
+              </Link>{' '}
+              page (you don't have to commit it), then come back.
+            </Alert>
+          )}
+          {!!sources.data?.length && (
+            <Field label="Finance's workbook (master data upload)">
+              <Select value={source} onChange={(e) => setSourceId(e.target.value)}>
+                {sources.data.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.fileName} · {fmtDateTime(s.createdAt)} · {plural(s.rows, 'line')}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          {preview.isFetching && <p className="text-muted-foreground">Matching Finance's lines with this upload…</p>}
+          {preview.error && <Alert>{preview.error.message}</Alert>}
+          {p && !preview.isFetching && !apply.data && (
+            <>
+              <p>
+                {p.financeRows.toLocaleString()} lines in Finance's sheet: <b>{p.matched.toLocaleString()} matched</b> a line of this upload
+                {p.matchedOtherOr ? ` (${p.matchedOtherOr.toLocaleString()} on invoice and item, with another OR no.)` : ''}, {p.unmatchedCount.toLocaleString()} didn't.{' '}
+                <b>{plural(p.changing, 'line')}</b> will change, {p.unchanged.toLocaleString()} already match.
+              </p>
+              <ul className="list-disc pl-5">
+                {(Object.keys(INPUT_LABELS) as (keyof typeof INPUT_LABELS)[])
+                  .filter((k) => p.counts[k] > 0)
+                  .map((k) => (
+                    <li key={k}>
+                      {INPUT_LABELS[k]}: {plural(p.counts[k], 'line')}
+                    </li>
+                  ))}
+              </ul>
+              {(p.unknownTpf.length > 0 || p.unknownSc.length > 0) && (
+                <Alert tone="warning">
+                  Not in the app's listings, so not set: {[...p.unknownTpf.map((t) => `TPF ${t}`), ...p.unknownSc.map((s) => `SC ${s}`)].join(', ')}. Add them on the TP &amp; SC page and import again.
+                </Alert>
+              )}
+              {p.paidSkipped.length > 0 && (
+                <Alert tone="warning">
+                  {plural(p.paidSkipped.length, 'line')} left as they are: the change would alter commission already paid (e.g. {p.paidSkipped[0]!.invoiceNo} {p.paidSkipped[0]!.itemNumber}:{' '}
+                  {p.paidSkipped[0]!.reason}). Reopen the payout batch first to change them.
+                </Alert>
+              )}
+              {(p.notImported.pricingTyped > 0 || p.notImported.totalSalesDiffers > 0) && (
+                <p className="text-xs text-muted-foreground">
+                  Not imported, for Finance to decide: pricing compliance typed by hand on {plural(p.notImported.pricingTyped, 'line')} (open question 69), a different total
+                  sales on {plural(p.notImported.totalSalesDiffers, 'line')} (credit memos or VAT, question 72).
+                </p>
+              )}
+              {p.unmatchedCount > 0 && (
+                <details className="text-xs">
+                  <summary className="cursor-pointer text-muted-foreground">Finance's lines not found in this upload ({p.unmatchedCount.toLocaleString()})</summary>
+                  <ul className="mt-1 max-h-40 overflow-auto pl-4">
+                    {p.unmatched.map((u) => (
+                      <li key={u.sheetRow}>
+                        Row {u.sheetRow}: {u.invoiceNo} · {u.itemNumber} · {u.orNo}
+                      </li>
+                    ))}
+                    {p.unmatchedCount > p.unmatched.length && <li>…and {(p.unmatchedCount - p.unmatched.length).toLocaleString()} more</li>}
+                  </ul>
+                </details>
+              )}
+            </>
+          )}
+          {apply.data && (
+            <Alert tone="info">
+              {plural(apply.data.updated, 'line')} updated{apply.data.paidSkipped ? `; ${plural(apply.data.paidSkipped, 'line')} left as they are (commission already paid)` : ''}. The worksheet
+              shows the new figures.
+            </Alert>
+          )}
+          {apply.error && <Alert>{apply.error.message}</Alert>}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={onClose} disabled={apply.isPending}>
+              {apply.data ? 'Close' : 'Cancel'}
+            </Button>
+            {!apply.data && (
+              <Button onClick={() => apply.mutate()} disabled={!p || preview.isFetching || apply.isPending || p.changing === 0}>
+                {apply.isPending ? 'Importing…' : `Import on ${plural(p?.changing ?? 0, 'line')}`}
+              </Button>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** " (SO date of SO…)" when the SRP date is the line's SO date. */
+/** An SRP taken from the SO: its unit price ÷ the liters in the unit. */
+const soPriceText = (s: { soNo: string; unitPrice: string; litersPerUnit: string; litersFrom: 'SO' | 'PACKAGING' }) =>
+  `unit price on ${s.soNo}: ₱${formatDecimal(s.unitPrice, 2)} ÷ ${formatDecimal(s.litersPerUnit, 2)} L${s.litersFrom === 'PACKAGING' ? ' (liters from the packaging: ERIC6 has none)' : ''}`;
+const soText = (l: Pick<WorksheetLine, 'srpDate' | 'salesOrder'>) =>
+  l.salesOrder && 'soNo' in l.salesOrder && l.salesOrder.orderDate === l.srpDate ? ` (SO date of ${l.salesOrder.soNo})` : '';
+
+/** The SRP PER LITER column of Finance's per-agent sheet (for its "where it came from" hover). */
+const SRP_COLUMN: FinanceColumn = { key: 'srp', title: 'SRP PER LITER', kind: 'money', value: (r) => r.line.srpPerLiter };
+
+/** A cell of Finance's per-agent sheet: "–" for nothing, as Finance's; the SRP says where it came from. */
+function FinanceCell({ column: c, row }: { column: FinanceColumn; row: FinanceSheetRow }) {
+  const v = c.value(row);
+  if (c.kind === 'text') return <span title={v ?? ''}>{v ?? '–'}</span>;
+  if (v === null || (c.kind !== 'int' && c.kind !== 'rate' && D(v).isZero())) return <span className="text-muted-foreground">–</span>;
+  const shown = c.kind === 'qty' ? formatDecimal(v, 2) : c.kind === 'rate' ? formatDecimal(v, 3) : c.kind === 'pct' ? `${v}%` : c.kind === 'int' ? v : formatDecimal(v, 2);
+  if (c.key !== 'srp') return <span className="num whitespace-nowrap">{shown}</span>;
+  const src = row.line.srpSource;
+  const from =
+    (!src ? '' : src.kind === 'ERIC6' ? `ERIC6 ${src.list}, from ${fmtDate(src.from)}${src.similarTo ? ` · price of similar item ${src.similarTo.itemNumber}` : ''}` : src.kind === 'SO' ? soPriceText(src) : src.kind === 'TYPED' ? 'Typed by Finance on this line' : 'Channel pricelist') +
+    (row.line.srpDate ? `, looked up on ${fmtDate(row.line.srpDate)}${soText(row.line)}` : '');
+  return (
+    <span className="num whitespace-nowrap underline decoration-dotted underline-offset-2" title={from}>
+      {shown}
+    </span>
   );
 }

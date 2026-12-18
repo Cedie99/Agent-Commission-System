@@ -25,7 +25,9 @@ import { Route as AppPriceListItemsRouteImport } from './routes/_app/price-list-
 import { Route as AppPriceListsRouteImport } from './routes/_app/price-lists'
 import { Route as AppPricelistsRouteImport } from './routes/_app/pricelists'
 import { Route as AppRatesRouteImport } from './routes/_app/rates'
+import { Route as AppSalesOrdersRouteImport } from './routes/_app/sales-orders'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
+import { Route as AppSimilarItemsRouteImport } from './routes/_app/similar-items'
 import { Route as AppStatementsRouteImport } from './routes/_app/statements'
 import { Route as AppTpScRouteImport } from './routes/_app/tp-sc'
 import { Route as AppUsersRouteImport } from './routes/_app/users'
@@ -111,9 +113,19 @@ const AppRatesRoute = AppRatesRouteImport.update({
   path: '/rates',
   getParentRoute: () => AppRoute,
 } as any)
+const AppSalesOrdersRoute = AppSalesOrdersRouteImport.update({
+  id: '/sales-orders',
+  path: '/sales-orders',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppSimilarItemsRoute = AppSimilarItemsRouteImport.update({
+  id: '/similar-items',
+  path: '/similar-items',
   getParentRoute: () => AppRoute,
 } as any)
 const AppStatementsRoute = AppStatementsRouteImport.update({
@@ -158,7 +170,9 @@ export interface FileRoutesByFullPath {
   '/price-lists': typeof AppPriceListsRoute
   '/pricelists': typeof AppPricelistsRoute
   '/rates': typeof AppRatesRoute
+  '/sales-orders': typeof AppSalesOrdersRoute
   '/settings': typeof AppSettingsRoute
+  '/similar-items': typeof AppSimilarItemsRoute
   '/statements': typeof AppStatementsRoute
   '/tp-sc': typeof AppTpScRoute
   '/users': typeof AppUsersRoute
@@ -180,7 +194,9 @@ export interface FileRoutesByTo {
   '/price-lists': typeof AppPriceListsRoute
   '/pricelists': typeof AppPricelistsRoute
   '/rates': typeof AppRatesRoute
+  '/sales-orders': typeof AppSalesOrdersRoute
   '/settings': typeof AppSettingsRoute
+  '/similar-items': typeof AppSimilarItemsRoute
   '/statements': typeof AppStatementsRoute
   '/tp-sc': typeof AppTpScRoute
   '/users': typeof AppUsersRoute
@@ -205,7 +221,9 @@ export interface FileRoutesById {
   '/_app/price-lists': typeof AppPriceListsRoute
   '/_app/pricelists': typeof AppPricelistsRoute
   '/_app/rates': typeof AppRatesRoute
+  '/_app/sales-orders': typeof AppSalesOrdersRoute
   '/_app/settings': typeof AppSettingsRoute
+  '/_app/similar-items': typeof AppSimilarItemsRoute
   '/_app/statements': typeof AppStatementsRoute
   '/_app/tp-sc': typeof AppTpScRoute
   '/_app/users': typeof AppUsersRoute
@@ -231,7 +249,9 @@ export interface FileRouteTypes {
     | '/price-lists'
     | '/pricelists'
     | '/rates'
+    | '/sales-orders'
     | '/settings'
+    | '/similar-items'
     | '/statements'
     | '/tp-sc'
     | '/users'
@@ -253,7 +273,9 @@ export interface FileRouteTypes {
     | '/price-lists'
     | '/pricelists'
     | '/rates'
+    | '/sales-orders'
     | '/settings'
+    | '/similar-items'
     | '/statements'
     | '/tp-sc'
     | '/users'
@@ -277,7 +299,9 @@ export interface FileRouteTypes {
     | '/_app/price-lists'
     | '/_app/pricelists'
     | '/_app/rates'
+    | '/_app/sales-orders'
     | '/_app/settings'
+    | '/_app/similar-items'
     | '/_app/statements'
     | '/_app/tp-sc'
     | '/_app/users'
@@ -405,11 +429,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppRatesRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/sales-orders': {
+      id: '/_app/sales-orders'
+      path: '/sales-orders'
+      fullPath: '/sales-orders'
+      preLoaderRoute: typeof AppSalesOrdersRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings': {
       id: '/_app/settings'
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof AppSettingsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/similar-items': {
+      id: '/_app/similar-items'
+      path: '/similar-items'
+      fullPath: '/similar-items'
+      preLoaderRoute: typeof AppSimilarItemsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/statements': {
@@ -464,7 +502,9 @@ interface AppRouteChildren {
   AppPriceListsRoute: typeof AppPriceListsRoute
   AppPricelistsRoute: typeof AppPricelistsRoute
   AppRatesRoute: typeof AppRatesRoute
+  AppSalesOrdersRoute: typeof AppSalesOrdersRoute
   AppSettingsRoute: typeof AppSettingsRoute
+  AppSimilarItemsRoute: typeof AppSimilarItemsRoute
   AppStatementsRoute: typeof AppStatementsRoute
   AppTpScRoute: typeof AppTpScRoute
   AppUsersRoute: typeof AppUsersRoute
@@ -487,7 +527,9 @@ const AppRouteChildren: AppRouteChildren = {
   AppPriceListsRoute: AppPriceListsRoute,
   AppPricelistsRoute: AppPricelistsRoute,
   AppRatesRoute: AppRatesRoute,
+  AppSalesOrdersRoute: AppSalesOrdersRoute,
   AppSettingsRoute: AppSettingsRoute,
+  AppSimilarItemsRoute: AppSimilarItemsRoute,
   AppStatementsRoute: AppStatementsRoute,
   AppTpScRoute: AppTpScRoute,
   AppUsersRoute: AppUsersRoute,

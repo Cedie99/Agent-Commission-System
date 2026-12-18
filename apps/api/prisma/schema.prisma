@@ -82,6 +82,7 @@ enum ImportType {
   COLLECTIONS
   PRICELIST
   MASTER_DATA
+  SALES_ORDERS
 }
 
 enum SalesStructure {
@@ -307,6 +308,28 @@ model ErpPriceListItem {
   @@index([itemCode])
 }
 
+/// Similar items (Sales Support's SRP references): an item with no Platinum / Comet price takes the SRP of a similar
+/// Platinum / Comet item (its ERIC6 brand list price for the line's packaging and channel), from a date. See
+/// packages/shared/src/srp-references.ts.
+model SrpReference {
+  id                   String   @id @default(uuid()) @db.Uuid
+  itemCode             String /// as typed, e.g. FGE1196
+  itemKey              String /// srpReferenceKey(itemCode): the deposit report's item number
+  itemDescription      String?
+  referenceCode        String /// the similar Platinum / Comet item, as typed
+  referenceKey         String
+  referenceDescription String?
+  effectiveFrom        DateTime @db.Date
+  note                 String?
+  createdById          String?  @db.Uuid
+  updatedById          String?  @db.Uuid
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([itemKey, effectiveFrom])
+  @@index([referenceKey])
+}
+
 // ───────────────────────────── rules ─────────────────────────────
 
 /// A versioned rate table. Never edit a table used by a LOCKED run — add a new version
@@ -393,11 +416,13 @@ model ImportBatch {
   rows               ImportRow[]
   reportLines        CollectionReportLine[]
   creditMemos        CollectionCreditMemo[]
+  salesOrderLines    SalesOrderLine[]
   masterRows         MasterDataRow[]
   customerVersions   CustomerAccountVersion[]
   channelPricelists  ChannelPricelist[]
   tpfAgreements      TpfAgreement[]
   specialCommissions SpecialCommission[]
+  erpSalesmen        ErpSalesman[]
   invoiceLines       SalesInvoiceLine[]
   collections        Collection[]
   exceptions         ExceptionItem[]
@@ -562,6 +587,38 @@ model CollectionCreditMemo {
 
   @@unique([batchId, sourceRowNo])
   @@index([batchId, month, cmDate])
+}
+
+/// A line of ERIC6's sales register by invoice (CU010, a SALES_ORDERS upload): the Sales Order an invoice line was
+/// billed from. The worksheet looks the SRP up on the SO's order date (rules `srpDate`), finding the SO by the
+/// deposit report's Invoice No. (= Document No.); the latest upload of an invoice wins (packages/shared/src/sales-orders.ts).
+model SalesOrderLine {
+  id              String      @id @default(uuid()) @db.Uuid
+  batchId         String      @db.Uuid
+  batch           ImportBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  /// Row number in the uploaded file (counted across its "Page 1 part…" sheets).
+  sourceRowNo     Int
+  /// T.C.: DI, IN, CM, CI…
+  transactionCode String
+  documentNo      String
+  /// documentNo trimmed, upper case: what the worksheet matches on.
+  documentKey     String
+  documentDate    DateTime    @db.Date
+  soNo            String
+  orderDate       DateTime    @db.Date
+  customerName    String
+  itemNumber      String
+  itemDescription String
+  /// Negative on a credit memo. Null when the file has none.
+  quantity        Decimal?    @db.Decimal(18, 4)
+  unit            String
+  /// UNIT PRICE (per unit, before discount): the SRP of a channel whose rules say SO_PRICE (PL)
+  unitPrice       Decimal?    @db.Decimal(18, 4)
+  /// Liters: liters in one unit
+  litersPerUnit   Decimal?    @db.Decimal(18, 4)
+
+  @@unique([batchId, sourceRowNo])
+  @@index([documentKey])
 }
 
 // ─────────────── commission master data (Finance's commission workbook) ───────────────
@@ -939,4 +996,28 @@ model VouchFund {
   amount    Decimal  @db.Decimal(18, 4)
   memo      String?
   createdAt DateTime @default(now())
+}
+
+/// ERIC6 salesman team records (Employee Master rows written "AS / SS / SM"), keyed by the code customers carry in
+/// Customer Master's Salesman column. Names are erpNameKey()s. See packages/shared/src/erp-masters.ts.
+model ErpSalesman {
+  code      String       @id
+  asName    String
+  ssName    String
+  smName    String
+  active    Boolean      @default(true)
+  /// The upload that last saved it; deleting that upload deletes it.
+  batchId   String?      @db.Uuid
+  batch     ImportBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  updatedAt DateTime     @updatedAt
+}
+
+/// The agent code an ERIC6 salesman name is paid under (e.g. JOYCE MEJARITO → JOYZ). Set by Finance in the master
+/// data import's preview; used for every later Customer Master upload.
+model ErpAgentName {
+  /// erpNameKey() of the name.
+  name        String   @id
+  agentCode   String
+  updatedById String?  @db.Uuid
+  updatedAt   DateTime @updatedAt
 }

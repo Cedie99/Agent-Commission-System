@@ -27,7 +27,15 @@ import {
   CreateImportDto,
   D,
   ImportMappingConfig,
+  documentKey,
+  joinSplitReportRows,
   mapRawReportHeaders,
+  mapSalesOrderHeaders,
+  parseSalesOrderRow,
+  SALES_ORDER_HEADERS,
+  SALES_ORDER_OPTIONAL_HEADERS,
+  salesOrderCells,
+  type SalesOrderLine as SalesRegisterLine,
   packagingOf,
   parseRawReportRow,
   RAW_REPORT_HEADERS,
@@ -58,7 +66,7 @@ import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
-import { dateFromIso, isoDate, toPrisma, toPrismaOrNull } from '../common/convert';
+import { isoDate, toPrisma, toPrismaOrNull } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { sendXlsx } from '../common/xlsx';
 import { ZodPipe } from '../common/zod.pipe';
@@ -72,6 +80,7 @@ import {
   planPriceListRows,
   priceListKey,
   readRawReportSheet,
+  readSalesRegister,
   readSheet,
   stagePriceListRow,
   validateRows,
@@ -86,9 +95,45 @@ interface PriceListCommit {
   changes: { row: string; change: string }[];
 }
 import { reportWorkbook } from './report-export';
+import { bulkInsert, type BulkColumn } from '../common/bulk-insert';
+
+/** A staged row (the upload's raw view and error report). Empty errors and a missing parse are stored as NULL. */
+interface StagedRow {
+  rowNo: number;
+  raw: Record<string, unknown>;
+  parsed: unknown;
+  errors: readonly ImportRowError[];
+  isDuplicate: boolean;
+}
+const importRowColumns = (batchId: string): BulkColumn<StagedRow>[] => [
+  { name: 'batchId', type: 'uuid', value: () => batchId },
+  { name: 'rowNo', type: 'int', value: (r) => r.rowNo },
+  { name: 'raw', type: 'jsonb', value: (r) => r.raw },
+  { name: 'parsed', type: 'jsonb', value: (r) => (r.parsed === null || r.parsed === undefined ? null : (r.parsed as object)) },
+  { name: 'errors', type: 'jsonb', value: (r) => (r.errors.length ? r.errors : null) },
+  { name: 'isDuplicate', type: 'bool', value: (r) => r.isDuplicate },
+];
+/** A deposit report line or credit memo: its payment (or CM) date and no. go to these columns. */
+const reportLineColumns = (batchId: string, dateCol: 'orDate' | 'cmDate', noCol: 'orNo' | 'cmNo'): BulkColumn<RawReportLine & { month: string }>[] => [
+  { name: 'batchId', type: 'uuid', value: () => batchId },
+  { name: 'sourceRowNo', type: 'int', value: (l) => l.rowNo },
+  { name: 'month', type: 'text', value: (l) => l.month },
+  { name: 'invoiceDate', type: 'date', value: (l) => l.invoiceDate },
+  { name: 'invoiceNo', type: 'text', value: (l) => l.invoiceNo },
+  { name: 'customerName', type: 'text', value: (l) => l.customerName },
+  { name: 'itemNumber', type: 'text', value: (l) => l.itemNumber },
+  { name: 'itemDescription', type: 'text', value: (l) => l.itemDescription },
+  { name: 'quantity', type: 'numeric', value: (l) => l.quantity },
+  { name: 'amount', type: 'numeric', value: (l) => l.amount },
+  { name: dateCol, type: 'date', value: (l) => l.orDate },
+  { name: noCol, type: 'text', value: (l) => l.orNo },
+  { name: 'salesman', type: 'text', value: (l) => l.salesman },
+  { name: 'priceList', type: 'text', value: (l) => l.priceList },
+];
 
 const UPLOAD_DIR = resolve(process.env.UPLOAD_DIR ?? './uploads');
-const MAX_MB = Number.parseInt(process.env.MAX_UPLOAD_MB ?? '20', 10);
+// Deposit reports, price lists and Sales Registers (a year of CU010 .xls can pass 20 MB). Master data has its own limit.
+const MAX_MB = Number.parseInt(process.env.MAX_UPLOAD_MB ?? '100', 10);
 
 const RowsQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -117,11 +162,16 @@ export class ImportsService implements OnModuleInit {
   /**
    * COLLECTIONS (the default): the raw ERIC6 deposit collection report, fixed format, no mapping.
    * PRICELIST: the ERIC6 "Price List Item" export, read through its column mapping. SALES is retired.
+   * SALES_ORDERS: ERIC6's Sales Register by invoice (CU010, a legacy .xls): each invoice line's Sales Order and SO date.
    */
   async upload(file: Express.Multer.File | undefined, dto: z.infer<typeof CreateImportDto>, user: RequestUser) {
     if (!file) throw new BadRequestException('No file uploaded (field "file")');
     // .xlsm is read as a plain workbook (ERIC6 exports price lists as .xlsm); macros are never run.
-    if (!/\.(xlsx|xlsm|csv)$/i.test(file.originalname)) throw new BadRequestException('Only .xlsx, .xlsm and .csv files are supported');
+    // A legacy .xls (ERIC6's own export format) is read with SheetJS (readXlsSheets in parse.ts).
+    // A Sales Register can also be ERIC6's PDF of it (text, not a scan): readSalesRegister reads it with pdf.js.
+    const pdf = /\.pdf$/i.test(file.originalname);
+    if (pdf && dto.type !== 'SALES_ORDERS') throw new BadRequestException('Only a Sales Register (Sales orders page) can be uploaded as a PDF');
+    if (!pdf && !/\.(xlsx|xlsm|xls|csv)$/i.test(file.originalname)) throw new BadRequestException('Only .xlsx, .xlsm, .xls and .csv files are supported (and .pdf for a Sales Register)');
     if (dto.type === 'SALES') throw new BadRequestException('Sales import is retired — upload the ERIC6 deposit collection report instead');
     let mappingId: string | null = null;
     if (dto.type === 'PRICELIST') {
@@ -149,6 +199,7 @@ export class ImportsService implements OnModuleInit {
     const batch = await this.prisma.importBatch.findUniqueOrThrow({ where: { id: batchId }, include: { mapping: true } });
     if (batch.status !== 'UPLOADED') return;
     if (batch.type === 'PRICELIST') return this.validatePriceList(batch);
+    if (batch.type === 'SALES_ORDERS') return this.validateSalesOrders(batch);
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
     const fileErrors: ImportRowError[] = [];
     try {
@@ -164,7 +215,12 @@ export class ImportsService implements OnModuleInit {
       const prior = await this.prisma.importBatch.findFirst({ where: { fileHash: batch.fileHash, status: 'VALIDATED', id: { not: batchId } }, orderBy: { createdAt: 'desc' } });
       if (prior) fileErrors.push({ rowNo: 0, message: `Warning: the same file was already uploaded on ${prior.createdAt.toISOString().slice(0, 10)} (${prior.fileName})` });
 
-      const staged = sheet.rows.map(([rowNo, cells]) => {
+      // ERIC6's .xls writes each line over two rows (payment half, then invoice half): join them first.
+      const split = joinSplitReportRows(sheet.rows, index);
+      if (split.joined) {
+        fileErrors.push({ rowNo: 0, message: `Note: this file has each line on two rows (ERIC6's .xls layout); ${split.joined.toLocaleString()} pairs of rows were joined into one line each. Row numbers are the first row of each pair.` });
+      }
+      const staged = split.rows.map(([rowNo, cells]) => {
         const byHeader = Object.fromEntries(RAW_REPORT_HEADERS.map((h) => [h, cells[index[h]] ?? null])) as Record<RawReportHeader, unknown>;
         const res = parseRawReportRow(rowNo, byHeader);
         const raw = Object.fromEntries(Object.entries(byHeader).map(([k, v]) => [k, v instanceof Date ? v.toISOString().slice(0, 10) : v]));
@@ -187,56 +243,9 @@ export class ImportsService implements OnModuleInit {
           await tx.importRow.deleteMany({ where: { batchId } });
           await tx.collectionReportLine.deleteMany({ where: { batchId } });
           await tx.collectionCreditMemo.deleteMany({ where: { batchId } });
-          for (let i = 0; i < staged.length; i += 2000) {
-            await tx.importRow.createMany({
-              data: staged.slice(i, i + 2000).map((r) => ({
-                batchId,
-                rowNo: r.rowNo,
-                raw: r.raw as Prisma.InputJsonValue,
-                errors: r.errors.length ? (r.errors as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
-              })),
-            });
-          }
-          for (let i = 0; i < lines.length; i += 2000) {
-            await tx.collectionReportLine.createMany({
-              data: lines.slice(i, i + 2000).map((l) => ({
-                batchId,
-                sourceRowNo: l.rowNo,
-                month: l.month,
-                invoiceDate: dateFromIso(l.invoiceDate),
-                invoiceNo: l.invoiceNo,
-                customerName: l.customerName,
-                itemNumber: l.itemNumber,
-                itemDescription: l.itemDescription,
-                quantity: new Prisma.Decimal(l.quantity),
-                amount: new Prisma.Decimal(l.amount),
-                orDate: dateFromIso(l.orDate),
-                orNo: l.orNo,
-                salesman: l.salesman,
-                priceList: l.priceList,
-              })),
-            });
-          }
-          for (let i = 0; i < creditMemos.length; i += 2000) {
-            await tx.collectionCreditMemo.createMany({
-              data: creditMemos.slice(i, i + 2000).map((c) => ({
-                batchId,
-                sourceRowNo: c.rowNo,
-                month: c.month,
-                invoiceDate: dateFromIso(c.invoiceDate),
-                invoiceNo: c.invoiceNo,
-                customerName: c.customerName,
-                itemNumber: c.itemNumber,
-                itemDescription: c.itemDescription,
-                quantity: new Prisma.Decimal(c.quantity),
-                amount: new Prisma.Decimal(c.amount),
-                cmDate: dateFromIso(c.orDate),
-                cmNo: c.orNo,
-                salesman: c.salesman,
-                priceList: c.priceList,
-              })),
-            });
-          }
+          await bulkInsert(tx, 'ImportRow', importRowColumns(batchId), staged.map((r) => ({ rowNo: r.rowNo, raw: r.raw, parsed: null, errors: r.errors, isDuplicate: false })));
+          await bulkInsert(tx, 'CollectionReportLine', reportLineColumns(batchId, 'orDate', 'orNo'), lines);
+          await bulkInsert(tx, 'CollectionCreditMemo', reportLineColumns(batchId, 'cmDate', 'cmNo'), creditMemos);
         },
         { timeout: 300_000 },
       );
@@ -270,6 +279,104 @@ export class ImportsService implements OnModuleInit {
     }
   }
 
+  /**
+   * Background job for a Sales Register (CU010) upload: read every "Page 1" part, stage each row (the raw view and the
+   * error report) and save its lines as SalesOrderLine. Like a deposit report, it is in use as soon as it is read
+   * (VALIDATED); Discard or Delete takes it out. The worksheet takes each invoice's SO from its latest upload.
+   */
+  private async validateSalesOrders(batch: Prisma.ImportBatchGetPayload<object>) {
+    const batchId = batch.id;
+    await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
+    const fileErrors: ImportRowError[] = [];
+    try {
+      const sheet = await readSalesRegister(await readFile(batch.storedPath), batch.fileName);
+      const cols = mapSalesOrderHeaders(sheet.headers);
+      if (cols.missing.length) {
+        fileErrors.push({
+          rowNo: 1,
+          message:
+            sheet.pageOfRow && !sheet.headers.length
+              ? "No Sales Register header (Document No., SO Number…) was found in this PDF. A scanned or photographed copy has no text to read: export CU010 from ERIC6 as a PDF or .xls"
+              : `This isn't ERIC6's Sales Register (CU010). Missing columns: ${cols.missing.join(', ')}. Found: ${sheet.headers.filter(Boolean).join(', ') || 'none'}`,
+        });
+        return await this.finish(batchId, { status: 'FAILED', rowCount: sheet.rows.length, fileErrors });
+      }
+      const prior = await this.prisma.importBatch.findFirst({ where: { fileHash: batch.fileHash, type: 'SALES_ORDERS', status: 'VALIDATED', id: { not: batchId } }, orderBy: { createdAt: 'desc' } });
+      if (prior) fileErrors.push({ rowNo: 0, message: `Warning: the same file was already uploaded on ${prior.createdAt.toISOString().slice(0, 10)} (${prior.fileName})` });
+
+      const staged = sheet.rows.flatMap(([rowNo, cells]) => {
+        const res = parseSalesOrderRow(rowNo, cells, cols);
+        if (!res) return []; // a group row ("SALES OFFICE :HEAD OFFICE") or a blank one
+        const raw = Object.fromEntries(Object.entries(salesOrderCells(cells, cols)).map(([k, v]) => [k, v instanceof Date ? v.toISOString().slice(0, 10) : v]));
+        const page = sheet.pageOfRow?.get(rowNo);
+        return [{ rowNo, raw, line: res.line, errors: res.errors.map((message) => ({ rowNo, message: page ? `PDF page ${page}: ${message}` : message })) }];
+      });
+      const lines = staged.map((s) => s.line).filter((l): l is SalesRegisterLine => l !== null);
+
+      // What the file covers, and invoices billed from several SOs (the worksheet then matches them by item).
+      const sosByDoc = new Map<string, Set<string>>();
+      for (const l of lines) {
+        const k = documentKey(l.documentNo);
+        (sosByDoc.get(k) ?? sosByDoc.set(k, new Set()).get(k)!).add(`${l.soNo} (${l.orderDate})`);
+      }
+      if (lines.length) {
+        const range = (ds: string[]) => `${ds.reduce((a, b) => (b < a ? b : a))} to ${ds.reduce((a, b) => (b > a ? b : a))}`;
+        fileErrors.push({
+          rowNo: 0,
+          message: `Note: ${sosByDoc.size.toLocaleString()} invoices dated ${range(lines.map((l) => l.documentDate))}, from SOs dated ${range(lines.map((l) => l.orderDate))}.`,
+        });
+      }
+      const multi = [...sosByDoc.entries()].filter(([, sos]) => sos.size > 1);
+      if (multi.length) {
+        fileErrors.push({
+          rowNo: 0,
+          message: `Note: ${multi.length.toLocaleString()} invoice${multi.length > 1 ? 's are' : ' is'} billed from several SOs, matched by item on the worksheet (e.g. ${multi
+            .slice(0, 3)
+            .map(([d, sos]) => `${d}: ${[...sos].join(', ')}`)
+            .join('; ')}).`,
+        });
+      }
+
+      await this.prisma.$transaction(
+        async (tx) => {
+          await tx.importRow.deleteMany({ where: { batchId } });
+          await tx.salesOrderLine.deleteMany({ where: { batchId } });
+          await bulkInsert(tx, 'ImportRow', importRowColumns(batchId), staged.map((r) => ({ rowNo: r.rowNo, raw: r.raw, parsed: r.line, errors: r.errors, isDuplicate: false })));
+          await bulkInsert<SalesRegisterLine>(tx, 'SalesOrderLine', [
+            { name: 'batchId', type: 'uuid', value: () => batchId },
+            { name: 'sourceRowNo', type: 'int', value: (l) => l.rowNo },
+            { name: 'transactionCode', type: 'text', value: (l) => l.transactionCode },
+            { name: 'documentNo', type: 'text', value: (l) => l.documentNo },
+            { name: 'documentKey', type: 'text', value: (l) => documentKey(l.documentNo) },
+            { name: 'documentDate', type: 'date', value: (l) => l.documentDate },
+            { name: 'soNo', type: 'text', value: (l) => l.soNo },
+            { name: 'orderDate', type: 'date', value: (l) => l.orderDate },
+            { name: 'customerName', type: 'text', value: (l) => l.customerName },
+            { name: 'itemNumber', type: 'text', value: (l) => l.itemNumber },
+            { name: 'itemDescription', type: 'text', value: (l) => l.itemDescription },
+            { name: 'quantity', type: 'numeric', value: (l) => l.quantity },
+            { name: 'unit', type: 'text', value: (l) => l.unit },
+            { name: 'unitPrice', type: 'numeric', value: (l) => l.unitPrice },
+            { name: 'litersPerUnit', type: 'numeric', value: (l) => l.litersPerUnit },
+          ], lines);
+        },
+        { timeout: 300_000 },
+      );
+      const errorCount = staged.filter((r) => r.errors.length).length;
+      await this.finish(batchId, {
+        status: lines.length > 0 ? 'VALIDATED' : 'FAILED',
+        rowCount: staged.length,
+        validCount: lines.length,
+        errorCount,
+        fileErrors: lines.length > 0 ? fileErrors : [...fileErrors, { rowNo: 0, message: 'No invoice lines could be read' }],
+      });
+    } catch (e) {
+      this.log.error(e);
+      fileErrors.push({ rowNo: 0, message: `Could not read file: ${e instanceof Error ? e.message : String(e)}` });
+      await this.finish(batchId, { status: 'FAILED', fileErrors });
+    }
+  }
+
 /** Background job for a price list upload: map, validate, plan NEW / UPDATED / already imported, stage rows. */
   private async validatePriceList(batch: Prisma.ImportBatchGetPayload<{ include: { mapping: true } }>) {
     const batchId = batch.id;
@@ -289,20 +396,9 @@ export class ImportsService implements OnModuleInit {
       await this.prisma.$transaction(
         async (tx) => {
           await tx.importRow.deleteMany({ where: { batchId } });
-          for (let i = 0; i < staged.length; i += 1000) {
-            await tx.importRow.createMany({
-              data: staged.slice(i, i + 1000).map((r) => ({
-                batchId,
-                rowNo: r.rowNo,
-                raw: r.raw as Prisma.InputJsonValue,
-                parsed: r.parsed === null ? Prisma.DbNull : (r.parsed as unknown as Prisma.InputJsonValue),
-                errors: r.errors.length ? (r.errors as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
-                isDuplicate: r.isDuplicate,
-              })),
-            });
-          }
+          await bulkInsert(tx, 'ImportRow', importRowColumns(batchId), staged);
         },
-        { timeout: 120_000 }, // a full ERIC6 price list is ~46,000 rows
+        { timeout: 300_000 }, // a full ERIC6 price list is ~46,000 rows; bigger uploads take longer
       );
       const validCount = staged.filter((r) => !r.errors.length && !r.isDuplicate).length;
       await this.finish(batchId, {
@@ -397,11 +493,24 @@ export class ImportsService implements OnModuleInit {
       if (plan.change === 'UPDATED' && plan.replaceId) toReplace.push({ id: plan.replaceId, row: p });
       else toCreate.push(p);
     });
-    for (let i = 0; i < toCreate.length; i += 1000) {
-      await tx.erpPriceListItem.createMany({
-        data: toCreate.slice(i, i + 1000).map((p) => ({ priceList: p.priceList, itemCode: p.itemCode, unit: p.unit, effectiveFrom: dateFromIso(p.effectiveFrom), ...values(p) })),
-      });
-    }
+    // createdAt / updatedAt as Prisma sets them on create: the same moment, in UTC.
+    const now = new Date().toISOString();
+    await bulkInsert<StagedPriceListRow>(tx, 'ErpPriceListItem', [
+      { name: 'priceList', type: 'text', value: (r) => r.priceList },
+      { name: 'itemCode', type: 'text', value: (r) => r.itemCode },
+      { name: 'itemDescription', type: 'text', value: (r) => r.itemDescription },
+      { name: 'unit', type: 'text', value: (r) => r.unit },
+      { name: 'effectiveFrom', type: 'date', value: (r) => r.effectiveFrom },
+      { name: 'unitPrice', type: 'numeric', value: (r) => r.unitPrice },
+      { name: 'discount1', type: 'numeric', value: (r) => r.discount1 },
+      { name: 'discount2', type: 'numeric', value: (r) => r.discount2 },
+      { name: 'discount3', type: 'numeric', value: (r) => r.discount3 },
+      { name: 'priceBreak', type: 'bool', value: (r) => r.priceBreak },
+      { name: 'remarks', type: 'text', value: (r) => r.remarks },
+      { name: 'batchId', type: 'uuid', value: () => batchId },
+      { name: 'createdAt', type: 'timestamp', value: () => now },
+      { name: 'updatedAt', type: 'timestamp', value: () => now },
+    ], toCreate);
     for (const u of toReplace) await tx.erpPriceListItem.update({ where: { id: u.id }, data: values(u.row) });
     return { inserted: added, updated: changes.length, changes };
   }
@@ -409,7 +518,7 @@ export class ImportsService implements OnModuleInit {
   async commit(batchId: string, user: RequestUser) {
     const batch = await this.prisma.importBatch.findUnique({ where: { id: batchId } });
     if (!batch) throw new NotFoundException();
-    if (batch.type !== 'PRICELIST') throw new ConflictException('Only price list imports are committed; a deposit collection report is ready as soon as it is read');
+    if (batch.type !== 'PRICELIST') throw new ConflictException('Only price list imports are committed; a deposit collection report or Sales Register is in use as soon as it is read');
     if (batch.status !== 'VALIDATED') throw new ConflictException(`Batch is ${batch.status}; only VALIDATED batches can be committed`);
     const rows = await this.prisma.importRow.findMany({ where: { batchId, isDuplicate: false, errors: { equals: Prisma.DbNull } }, orderBy: { rowNo: 'asc' } });
     const result = await this.prisma.$transaction(
@@ -419,7 +528,7 @@ export class ImportsService implements OnModuleInit {
           batchId,
           rows.map((r) => r.parsed as unknown as StagedPriceListRow),
         ),
-      { timeout: 120_000 },
+      { timeout: 300_000 },
     );
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'COMMITTED', committedAt: new Date() } });
     await this.audit.log({
@@ -680,18 +789,19 @@ export class ImportsService implements OnModuleInit {
     const b = await this.prisma.importBatch.findUnique({ where: { id } });
     if (!b) throw new NotFoundException();
     const rows = await this.prisma.importRow.findMany({ where: { batchId: id, NOT: { errors: { equals: Prisma.DbNull } } }, orderBy: { rowNo: 'asc' } });
+    const headers: readonly string[] = b.type === 'SALES_ORDERS' ? [...SALES_ORDER_HEADERS, ...SALES_ORDER_OPTIONAL_HEADERS] : RAW_REPORT_HEADERS;
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('Errors');
-    ws.addRow(['Row No', 'Problem', ...RAW_REPORT_HEADERS]).font = { bold: true };
+    ws.addRow(['Row No', 'Problem', ...headers]).font = { bold: true };
     for (const fe of (b.errors as unknown as ImportRowError[]) ?? []) ws.addRow([fe.rowNo || '', fe.message]);
     for (const r of rows) {
       const errs = ((r.errors as unknown as ImportRowError[]) ?? []).map((e) => e.message);
       const raw = (r.raw as Record<string, unknown>) ?? {};
-      ws.addRow([r.rowNo, errs.join('; '), ...RAW_REPORT_HEADERS.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k])))]);
+      ws.addRow([r.rowNo, errs.join('; '), ...headers.map((k) => (raw[k] === null || raw[k] === undefined ? '' : String(raw[k])))]);
     }
     ws.columns.forEach((c, i) => (c.width = i === 1 ? 70 : 16));
     const buffer = Buffer.from(await wb.xlsx.writeBuffer());
-    return { fileName: `${b.fileName.replace(/\.(xlsx|csv)$/i, '')}-errors.xlsx`, buffer };
+    return { fileName: `${b.fileName.replace(/\.(xlsx|xlsm|xls|csv|pdf)$/i, '')}-errors.xlsx`, buffer };
   }
 
   private async userEmails(ids: string[]) {

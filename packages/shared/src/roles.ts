@@ -28,6 +28,9 @@ export const PERMISSIONS = {
   'commission:lock': ['ADMIN', 'FINANCE'],
   'rates:read': ['ADMIN', 'FINANCE', 'SSD'],
   'rates:write': ['ADMIN', 'FINANCE'],
+  /** Similar items (SRP references): an item with no Platinum / Comet price takes a similar item's SRP. Sales Support keeps the list. */
+  'srpref:read': ['ADMIN', 'FINANCE', 'SSD'],
+  'srpref:write': ['ADMIN', 'SSD'],
   'runs:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
   'runs:create': ['ADMIN', 'FINANCE'],
   'runs:lock': ['ADMIN', 'FINANCE'],

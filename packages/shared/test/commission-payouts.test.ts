@@ -40,6 +40,8 @@ const ctx: WorksheetContext = {
 };
 
 const input = (over: Partial<WorksheetLineInput> = {}): WorksheetLineInput => ({
+  // The SRP date (rules srpDate = SO_DATE): an SO dated on the invoice date.
+  salesOrder: { soNo: 'SO0000000001', orderDate: over.invoiceDate ?? '2026-06-01' },
   id: 'l1',
   lineKey: 'K1',
   invoiceDate: '2026-06-01',

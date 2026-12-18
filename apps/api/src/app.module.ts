@@ -16,9 +16,11 @@ import { LedgersModule } from './ledgers/ledgers.module';
 import { MasterDataModule } from './master-data/master-data.module';
 import { WorksheetModule } from './worksheet/worksheet.module';
 import { PayoutsModule } from './worksheet/payouts';
+import { FinanceInputsModule } from './worksheet/finance-inputs';
 import { MyCommissionModule } from './my-commission/my-commission.module';
 import { PeopleModule } from './people/people.module';
 import { RatesModule } from './rates/rates.module';
+import { SrpReferencesModule } from './rates/srp-references';
 import { SettingsModule } from './settings/settings.module';
 import { UsersModule } from './users/users.module';
 
@@ -44,6 +46,7 @@ class HealthController {
     AuthModule,
     ImportsModule,
     RatesModule,
+    SrpReferencesModule,
     SettingsModule,
     PeopleModule,
     ComputeRunsModule,
@@ -55,6 +58,7 @@ class HealthController {
     MasterDataModule,
     WorksheetModule,
     PayoutsModule,
+    FinanceInputsModule,
   ],
   controllers: [HealthController],
   providers: [

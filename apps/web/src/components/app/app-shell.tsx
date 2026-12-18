@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Banknote, Building2, Calculator, ChevronRight, FileUp, Handshake, LayoutDashboard, LogOut, Scale, Settings, Tags, Upload, UserCog, Users, Wallet, type LucideIcon } from 'lucide-react';
+import { Banknote, Building2, Link2, Calculator, ChevronRight, ClipboardList, FileUp, Handshake, LayoutDashboard, LogOut, Scale, Settings, Tags, Upload, UserCog, Users, Wallet, type LucideIcon } from 'lucide-react';
 import { commissionTeam, type Permission } from '@ocs/shared';
 import { can, getSession, isAgentView, setSession } from '@/lib/auth';
 import { cn } from '@/lib/utils';
@@ -49,7 +49,8 @@ const NAV: NavSection[] = [
       { to: '/master-data', label: 'Master data import', icon: FileUp, perm: 'masterdata:read', tag: '1–2' },
       { to: '/people', label: 'People', icon: Users, perm: 'people:read', tag: '3', optional: true },
       { to: '/customers', label: 'Customers', icon: Building2, perm: 'masterdata:read', tag: '4' },
-      { to: '/pricelists', label: 'Channel pricelists', icon: Wallet, perm: 'masterdata:read', tag: '4' },
+      { to: '/price-lists', label: 'Price lists (ERIC6)', icon: Tags, perm: 'imports:read', tag: '4' },
+      { to: '/similar-items', label: 'Similar items (SRP)', icon: Link2, perm: 'srpref:read', tag: '4' },
       { to: '/commission-rules', label: 'Commission rules', icon: Scale, perm: 'masterdata:read', tag: '4' },
       { to: '/tp-sc', label: 'TP & SC', icon: Handshake, perm: 'masterdata:read', tag: '4' },
     ],
@@ -60,6 +61,7 @@ const NAV: NavSection[] = [
     hint: 'Upload, then compute',
     items: [
       { to: '/imports', label: 'Deposit report', icon: Upload, perm: 'imports:read', tag: '5' },
+      { to: '/sales-orders', label: 'Sales orders (SO dates)', icon: ClipboardList, perm: 'imports:read', tag: '5' },
       { to: '/commission', label: 'Commission worksheet', icon: Calculator, perm: 'commission:read', tag: '6–9' },
     ],
   },
@@ -72,7 +74,7 @@ const NAV: NavSection[] = [
   },
   {
     section: 'Reference',
-    items: [{ to: '/price-lists', label: 'Price Lists', icon: Tags, perm: 'imports:read' }],
+    items: [{ to: '/pricelists', label: 'Channel pricelists (old)', icon: Wallet, perm: 'masterdata:read' }],
   },
   {
     section: 'Admin',
@@ -118,6 +120,7 @@ const CRUMBS: Record<string, string> = {
   commission: 'Commission worksheet',
   payouts: 'Payouts',
   'price-lists': 'Price Lists',
+  'similar-items': 'Similar items',
   users: 'Users',
   rates: 'Rates & Pricelists',
   runs: 'Compute Runs',

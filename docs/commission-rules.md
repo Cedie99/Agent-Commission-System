@@ -117,6 +117,34 @@ Rules, following the workbook's own lookups:
    A change is a new version from a date; a version is never edited. The term limits / grace period are not
    here: they stay in the confidential engine settings.
 
+### Master data from ERIC6 (Customer Master, Employee Master)
+
+The same page reads ERIC6's own exports, uploaded as they come out of ERIC6, as often as they change (open question
+#33: AS / SS / SM come from ERIC6). Code: `packages/shared/src/erp-masters.ts`.
+
+1. **Employee Master first.** Only its **salesman team records** are read: rows whose name columns are written
+   "AS / SS / SM" (First Name = AS, Middle Name = SS, Last Name = SM), e.g. 000007 = IN HOUSE / JOYCE MEJARITO /
+   M. SANTOS (237 teams). Saved as `ErpSalesman`, keyed by that code. Names are compared ignoring case, dots and
+   "/" (J.Mejarito = J. MEJARITO).
+2. **Customer Master.** Matched to saved customers by name (as Finance's list and the deposit report are; ERIC6's
+   names cover 98.8% of the deposit report's lines against 88% for Finance's list). Each customer's:
+   - channel from Customer Type: DEALER → DL, END USER → EU, DISTRIBUTOR → DR, PRIVATE LABEL → PL, TOLL BLEND → TB
+     (another type is left blank and flagged);
+   - AS / SS / SM from its Salesman team, each name paid under the **agent code Finance links it to** (below);
+     "IN HOUSE" is IH. The worksheet pays the team **on the invoice** instead (next section), so this team is used only
+     for a line whose Salesman column is blank;
+   - sales structure from who is in house: IH / IH / IH, IH / IH / SM, IH / SS / SM, AS / IH / SM, and AS / SS / SM,
+     or SS / SS / SM when AS and SS are the same code. An in-house SM under a paid AS or SS takes the structure it would
+     have with an SM, and nobody is paid the SM share ("no SM, no SM commission", Finance 2026-12-17, #87);
+   - NO# = ERIC6's customer code; Active from ERIC6;
+   - comm type and With TP aren't in ERIC6: a saved customer keeps its own, a new one is STANDARD without TP (#84).
+   As with Finance's list, changes are a new assignment version from the date chosen at commit.
+3. **Salesman names → agent codes** (`ErpAgentName`, `PUT /master-data/erp-names`, audited). The preview lists every
+   name the customers' teams use, with the codes Finance's saved assignments give the same customers (most first)
+   and a person in People with that name, alias or code. Finance enters a code per name once (prefilled with the
+   most used one) and the file is read again; later uploads reuse the links. Customers can't be committed while a
+   name has no code. A name Finance's assignments pay under several codes is marked **Split** (#83).
+
 ## Import: the deposit collection report
 
 There is one import: ERIC6's raw deposit collection report, uploaded exactly as exported (the `Page 1` sheet: Customer
@@ -138,7 +166,11 @@ These rules were derived by regenerating Finance's own `JUNE 2026` sheet from it
 2. **Quantity 0** lines (price-adjustment debit memos) are dropped.
 3. ERIC6 repeats an invoice line once per payment applied to it, and once per price list. Only the line's **latest
    payment** is kept (on a tie, the first in file order); its OR/CR Date decides the report month. A line part-paid in
-   June and finished in July is in July's sheet.
+   June and finished in July is in July's sheet. **Payments are CR and AR receipts only** (Finance, 2026-12-10): TR
+   rows (temporary receipts) are left out, so the collection date, the term and the month all come from the CR/AR
+   date. Finance's sheets never show a TR (June 2026: 1,359 CR, 1,082 AR). A line with only TR receipts is **not
+   collected yet**: it is in no month until its CR/AR arrives in a later upload (October 2026 upload: 34,789 TR rows,
+   961 lines with only TRs).
 4. Rows are sorted by OR/CR Date, newest first, file order within a date.
 
 Columns: Item Number drops ERIC6's "-O" suffix and all-digit codes become numbers (`000000002350` → 2350). AS/SS/SM
@@ -156,6 +188,12 @@ month of a deposit collection upload: one line per report line (excluded lines l
 
 - Each line uses the customer version, channel pricelist and commission rules version in force on its **invoice
   date**, and the term limits / grace from the confidential engine settings.
+- **AS / SS / SM: the salesman at the time of the sale** (Finance, 2026-12-17). The line's Salesman column
+  ("Maria Cedro/ Maria Cedro/ E. Onnagan") is ERIC6's team on the invoice; each name is paid under the agent code
+  linked to it (`ErpAgentName`, "IN HOUSE" = IH) and the structure follows from who is in house (`saleTeam` in
+  `erp-masters.ts`). A customer later moved to another salesman keeps paying the old one on older invoices. Channel and
+  comm type still come from the customer. A blank column: the customer's team. A name with no agent code holds the line
+  (SALESMAN_NOT_LINKED) until Finance links it, on the worksheet page or in a master data upload.
 - **Term**: days from the invoice to the line's OR/CR date. Before the invoice date is PREPAID; otherwise the first
   term whose limit + grace covers it, else beyond 120 days (the workbook's TERMS table).
 - **What Finance picked by hand in the workbook**: credit approval is always YES; DR ONLY (6%) applies unless the
@@ -167,6 +205,100 @@ month of a deposit collection upload: one line per report line (excluded lines l
   (a MEMO deal's price, e.g. ₱110/L; it replaces the pricelist's, so a product missing from the pricelist can still be
   computed), and **no price commission** (Finance's blanked PRICE EXCESS cell, e.g. "No Overprice" MEMO deals; it also
   leaves price commission out of the AMSI base). A MEMO deal's flat ₱/L commission is an SC code.
+- **Suggested TPF**: a line without a TPF no. whose customer has an active **recurring** TP agreement (or a TPF
+  written for its invoice) shows it as suggested ("TPF?", filter "TPF suggested"); Finance sets it per group of lines in
+  one click. Never applied on its own: Finance left the TPF blank on 184 lines of such customers in June–July 2026
+  (open question 75).
+- **Import Finance's inputs** (worksheet header): copies Finance's TPF NO., SC CODE, CREDIT APPROVAL (NO only), the four
+  discount flags (as overrides only where they differ from the automatic ones) and a blanked PRICE EXCESS (no price
+  commission) from the Commission Computation sheet of a **master data upload** (the workbook upload reads that sheet
+  too; it needn't be committed) onto the matching lines of the chosen deposit upload, every month. Lines match on
+  invoice + item + OR no. (closest liters), then invoice + item. Preview first; lines whose paid commission would change
+  are left alone. Typed pricing compliance and a different total sales aren't imported, only counted (questions 69, 72).
+  Pure: `packages/shared/src/finance-inputs.ts`; API: `apps/api/src/worksheet/finance-inputs.ts`.
+- **SRP from ERIC6 price lists** (rules → "Where the SRP comes from", `srpFromErpList`): a channel can take its SRP
+  from an ERIC6 brand list (PLATINUM / COMET / CHEMICAL PRICELIST + DISTRIBUTOR, DEALER or SRP; not the DRO or % copies,
+  not a customer's own list) on the Price Lists page, the price **in force on the invoice date** ÷ the liters of the
+  unit the line was sold in: the packaging read from the deposit report's item description (`12X1` → ERIC6 unit BOX ÷ 12 L,
+  `P18` → PAIL ÷ 18 L, `D200` → DRUM ÷ 200 L; `erpUnitOf`), so **no channel pricelist is needed** for such a channel
+  (ERIC6-only setup, December 2026). If the line's packaging has no unit or price, the channel pricelist item's packaging is
+  tried, if there is one. Found on Finance's September 2026 sheet (SS JOYZ): every DR SRP = PLATINUM
+  DISTRIBUTOR's on the invoice date (13 of 14 products, to the centavo, e.g. ATF DX III ₱2,208 ÷ 12 L = 184 from
+  2026-06-01), the DL SRP = PLATINUM DEALER's. EU matched the brand SRP list on only 5 of 10 lines, so EU, TB, PL and RM
+  stay on the channel pricelist. Rules version from 2026-01-01 (local data): DR → DISTRIBUTOR, DL → DEALER. A product
+  not in a brand list keeps the channel pricelist's SRP, or is held (MISSING_PRICELIST_PRICE, naming the list) when there
+  is none, e.g. BAGANI (only "(TERMS)" / "(CASH)" lists), ATLAS SMALL PACKS and customer-list brands; Finance's typed SRP always wins. Pure:
+  `packages/shared/src/erp-srp.ts`. Open question 80.
+  **Decided 2026-12-11 (ERIC6 only):** EU → SRP lists, PL and TB → "Invoice's own list" (`INVOICE`: the deposit line's
+  Price List without its DRO / 6% / 30D copy prefix, then as written; `invoiceListNames`, `erpListSrp`), and
+  `srpInvoiceListFallback`: a product not in its channel's brand list takes the invoice's own list. Lines that still hold:
+  non-products (stickers, labels, printing fees) and items the invoice's list doesn't price in the line's unit.
+- **SRP date: the SO date** (decided 2026-12-11, rules `srpDate`, default `SO_DATE`; `INVOICE_DATE` = the earlier rule).
+  Every SRP above (ERIC6 brand lists, the invoice's own list, the channel pricelist) is the price **in force on the order
+  date of the Sales Order the invoice was billed from**, not the invoice date. The SO comes from ERIC6's **Sales Register
+  by invoice (CU010)**, uploaded on the Sales orders page (menu 2, a SALES_ORDERS import; legacy .xls read with SheetJS,
+  its "Page 1 part…" sheets read as one): each row has the Document No. (= the deposit report's Invoice No.), SO Number
+  and Order Date. The worksheet finds a line's SO by invoice no. (trimmed, any case) in the latest upload that has the
+  invoice, matching the item when the invoice has several SOs (CU010 has one SO per invoice). No SO found, or several and
+  none for the item: **MISSING_SO_DATE**, the line pays nothing until its Sales Register is uploaded or Finance types the
+  SRP (never a guess: open question 85). RM lines (no SRP) don't need it. The customer and rules versions stay on the
+  invoice date, and so does the term (actual days). Pure: `packages/shared/src/sales-orders.ts`, `srpLookupDate` in
+  `commission-worksheet.ts`.
+- **PL: the SRP is the customer's own ERIC6 price list** (decided 2026-12-18; Finance: a PL line can be Non-Standard): the
+  list on the invoice (Price List column, e.g. "DRO SOLAR-FLEX (CDO) (PL)") in force on the SO date, rules versions
+  2024-07-04 and 2026-01-05 (`INVOICE`). A PL line sold below it is Non-Standard. A PL item not in that list, or an invoice
+  with no Price List, is held (MISSING_PRICELIST_PRICE) until Finance types the SRP.
+- **ERIC6 "-N" / "-N2" item codes are priced as their "-O" code** (`erpPriceKey`, 2026-12-18): invoices from Feb to Oct
+  2025 bill "FGE0456-N2", which ERIC6's price lists only have as "FGE0456-O" (same product; 647 of 667 pairs have the same
+  description). Before this, ~4,500 such lines were held for no SRP.
+- Before 2026-12-18 — **PL: the SRP was the SO's price** (decided 2026-12-14: "PL = amount in SO, that is the SRP price"; rules → "Where the
+  SRP comes from" → **SO unit price**, `SO_PRICE`). The SRP per liter = the item's UNIT PRICE on the invoice's row in the
+  Sales Register (per unit, before discount) ÷ its Liters (liters in the unit). ERIC6's Liters is 0 for some items (about
+  4,500 rows of the Jan 2025–Dec 2026 export): then ÷ the liters of the deposit line's own packaging (12X1 → 12 L), as
+  for ERIC6 price list SRPs, and the line says so. Credit memo rows are left out. Held (MISSING_PRICELIST_PRICE, with the
+  reason) when the item isn't on the invoice's rows, it has two different prices there, or no liters can be found
+  (stickers, promo items). The Sales Register export Finance calls the "Sales Order Status Report" (e.g. Jan-DecSO.xls)
+  has the same columns as CU010. Uploads read before 2026-12-14 have no prices: upload them again.
+- **ERIC6 is the master for SRP** (confirmed 2026-12-15, the company's stated practice): a Platinum / Comet item takes its
+  ERIC6 brand list price for the line's channel in force on the SO date; any other item takes a similar Platinum / Comet
+  item's (below). The Pricelist sheet inside Finance's commission workbook is NOT a source: the Jun–Jul 2026 trace found it
+  static and out of date (e.g. HYFLO AW 68 DR ₱113 = ERIC6's 2023 price; FP0621 DL ₱148 in every month), and 74 items priced
+  at SRP 0. Where Finance's numbers differ for those reasons, the app is right.
+  No fallback to the invoice's own list for DR / DL / EU any more (rule versions from 2024-07-03 and 2026-01-04,
+  `srpInvoiceListFallback: false`; decided 2026-12-15: Finance has always found a similar item): an item with no Platinum /
+  Comet price and no similar item is held until Sales Support names one. Effectivity checked 2026-12-15 on every Jun–Jul
+  line priced from a Platinum / Comet list (3,166, own or similar item): the price in force on the SO date, per liter of
+  the right package, in all of them.
+- **Similar items** (decided 2026-12-14, the company's current practice): an item that isn't in the Platinum / Comet
+  price lists (e.g. a customer brand's engine oil) takes the SRP of a **similar Platinum / Comet item** named by **Sales
+  Support** (menu Set up → Similar items (SRP); `srpref:write` = Sales Support and Admin, Finance reads). The SRP is the
+  similar item's ERIC6 brand list price for the line's channel (`srpFromErpList`) in force on the SO date, in the **same kind of
+  package** as the line (box, pail, drum), **per liter of the similar item's own package** (its D200 drum price ÷ 200 L; a
+  12X800ML line named like a 12X1 item: the 12X1 box ÷ 12 L, not ÷ 9.6 L). A similar item must be a Platinum or Comet item
+  (in a PLATINUM … or COMET … list) sold in the item's kind of package; the reference itself counts from its date.
+  Used only when the item has no price of its own in the channel's brand list, and before the invoice's-own-list fallback
+  (`srpInvoiceListFallback`; confirmed 2026-12-15: Finance priced WHARFSLUBE CORPORATION's food grade hydraulic oils at the
+  COMET SRP of COMET FOOD GRADE HYDRAULIC OIL 46 / 68 P18, not at the customer's own list, and the app now matches those
+  lines to the peso); not for channels priced from the SO (PL) or the invoice's own list (TB). The similar item
+  has no price in that packaging: held (MISSING_PRICELIST_PRICE, naming it). Standard / non-standard as for any line.
+  The page lists sold items with no brand list price and no similar item, most sold first. **Download sheet to fill**
+  gives Sales Support all of them, each with a suggested similar item: a GUESS from the descriptions (same grade, same
+  main type such as 4T / gear oil GL-4 / hydraulic, same kind of package; `suggestSimilarItem`), never applied on its
+  own. They fill ONE column, “Similar item (Y or code)”: Y = the suggestion, another code, or blank (stays held), and
+  upload it back: every row is checked first (NEW / changes / already saved / error) and nothing is saved while a row has
+  an error. A similar item applies to every order (From `SRP_REFERENCE_FROM_START`); a later change is added from its SO date. "No similar item exists" has
+  not happened so far (Finance): such a line is held. Sales Support's own price books (`samples/SalesSupportPriceList`,
+  never committed) are not read by the app: checked 2026-12-14, they agree with ERIC6 on ~95% of prices on the same date,
+  and 752 of their 1,186 item codes are old or renamed.
+  ERIC6's "-N" / "-N2" item codes with exactly the description of a Platinum / Comet item (FP0621-N2 = FP0621, 4T SPEED
+  SAE 40 12X1; 274 items) were named as similar to that item on 2026-12-15, as the same product under a second code.
+- **Finance's column titles**: the worksheet's agent panel, its Excel / PDF files and the Lines tab use Finance's sheet
+  titles (VOLUME, SELLING PRICE, TOTAL SALES, VOLUME RATE, VOLUME AMOUNT, SRP PER LITER, PRICE EXCESS, PRICE COMMISSION
+  RATE / AMOUNT, TOTAL P&V COMMISSIONS, LESS TP COMMISSION, TOTAL P&V COMMI, AMSI AMOUNT (50%), SASI AMOUNT, TOTAL
+  OVERRIDE COMMI, COLLECTION PERIOD), from `packages/shared/src/finance-sheet.ts`. COLLECTION PERIOD (actual days) is on
+  screen only; the files show the collection date and TERMS instead.
+- **Pricing compliance** compares total sales with the SRP less discounts **rounded to the centavo**: a per-liter SRP
+  that repeats (pack price ÷ liters, e.g. 215.555…) would otherwise make a sale at exactly the SRP Non-Standard.
 - **Credit memos** (deductions, *kaltas*): Finance types TOTAL SALES net of the CM in their sheet, and ERIC6's CM rows
   repeat the line's full Amount, not the credited amount (checked 2026-12-04: on 5,032 of 5,032 CM rows with a payment;
   Finance's sheet lowers 15 of 40 such invoices by amounts such as ₱1,000 and ₱1,155.50, and has no CM column). So
@@ -182,8 +314,17 @@ month of a deposit collection upload: one line per report line (excluded lines l
 - **Pricing**: RM is always Non-Standard; otherwise Standard when total sales ≥ SRP per liter × liters − discounts.
   **Term compliance**: Standard for Prepaid to 120 days.
 - **AS** (P&V structures only): liters (0 for comm type SPECIAL and IH-IH-SM) × the volume rate (the Standard table only
-  when pricing and term are both Standard) + price commission on Standard pricing (liters × (selling price per liter −
-  SRP per liter) × the term's price rate, never below 0), less TP; at least the Non-Standard floor.
+  when pricing and term are both Standard) + price commission on Standard pricing, **END USER lines only** (rules
+  `priceExcessChannels`, decided 2026-12-16: other channels earn volume commission only) (liters × (selling price per liter −
+  SRP per liter, **rounded to 2 decimals, half-up**, as Finance does: e.g. 597.7778 − 372.50 = 225.28) × the term's
+  price rate, never below 0), less TP; at least the Non-Standard floor. (Rounding decided 2026-12-15, so totals equal
+  Finance's to the centavo: MICO PORTE Oct 2026.)
+- **IH / IH / MIKE and IH / IH / ERIC** (decided 2026-12-16, rules `inHouseSmTakesSs`): M. Santos (MIKE) and E. Onnagan
+  (ERIC) also take the SS share on their in-house customers: computed as IH / SM / SM (IH-SS-SM, AMSI: SS 50% of the base),
+  as Finance's sheet does. Other IH / IH / SM customers (MDOS, JKOS…) stay NONE.
+- **SM who is also the SS** (decided 2026-12-18, rules `noSmShareWhenSs`, default on): when a line's SM and SS are the same
+  agent code (IH / ERIC / ERIC, ERIC / ERIC / ERIC, IH / IH / MIKE computed as IH / MIKE / MIKE…), that agent gets the SS
+  share only and no SM share. Finance's Jun–Aug 2026 workbook pays it that way on every such line.
 - **SS**: SASI = liters × ₱/L (P&V and SASI, SASI and AMSI). **AMSI** (SASI and AMSI, AMSI) only when the AS isn't paid:
   the SS gets 50% and the SM 10% of the AS's would-be net (at least the floor). A line with an SC code pays no SS / SM.
 - **TP / SC**: ₱ per liter × liters, to the TP codename / SC person.

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   D,
+  joinSplitReportRows,
   mapRawReportHeaders,
   packagingOf,
   parseRawReportRow,
@@ -115,6 +116,28 @@ describe('selectReportLines', () => {
     expect(stats.supersededRows).toBe(1);
   });
 
+  it('collects on the CR/AR receipt, not on an earlier or later TR (temporary receipt)', () => {
+    const tr = line({ invoiceNo: '31384', orDate: '2024-08-08', orNo: 'TR0000000265' });
+    const cr = line({ invoiceNo: '31384', orDate: '2024-10-11', orNo: 'CR0000000807' });
+    const ar = line({ invoiceNo: 'DC0000008000', orDate: '2026-06-03', orNo: 'AR0000011000' });
+    const laterTr = line({ invoiceNo: 'DC0000008000', orDate: '2026-06-20', orNo: ' tr0000005580' });
+    const { lines, stats } = selectReportLines([tr, cr, ar, laterTr]);
+    expect(lines.map((l) => [l.orNo, l.month])).toEqual([
+      ['CR0000000807', '2024-10'],
+      ['AR0000011000', '2026-06'],
+    ]);
+    expect(stats.temporaryReceiptRows).toBe(2);
+    expect(stats.notYetCollectedLines).toBe(0);
+    expect(stats.supersededRows).toBe(0);
+  });
+
+  it('leaves out a line with only TR receipts: not collected yet', () => {
+    const { lines, stats } = selectReportLines([line({ orNo: 'TR0000005918' }), line({ orNo: 'TR0000005919', orDate: '2026-07-01' })]);
+    expect(lines).toEqual([]);
+    expect(stats.temporaryReceiptRows).toBe(2);
+    expect(stats.notYetCollectedLines).toBe(1);
+  });
+
   it('on a same-day tie, and for the same line repeated per price list, keeps the first in file order', () => {
     const a = line({ orNo: 'CR0000006697', priceList: 'WINPLUS SALES CENTER INC.' });
     const b = line({ orNo: 'CR0000006698', priceList: 'PLATINUM DISTRIBUTOR' });
@@ -196,5 +219,35 @@ describe('report month', () => {
     expect(reportMonthFromFileName('DEPOSIT COLLECTION SEP 2026.xlsx')).toBe('2026-09');
     expect(reportMonthFromFileName('export.xlsx')).toBeNull();
     expect(reportSheetName('2026-06')).toBe('JUNE 2026');
+  });
+});
+
+describe('joinSplitReportRows (ERIC6 .xls: each line on two rows)', () => {
+  const headers = [...RAW_REPORT_HEADERS];
+  const { index } = mapRawReportHeaders(headers);
+  const pay = (qty: number, amount: string, orDate: string, orNo: string, priceList: string): unknown[] => [null, null, null, null, null, qty, 0, amount, orDate, orNo, 'In House/ Sample SS/ Sample SM', priceList];
+  const inv = (customer: string, invoiceNo: string, invoiceDate: string, item: string, desc: string): unknown[] => [customer, invoiceNo, invoiceDate, item, desc, null, null, null, null, null, null, null];
+
+  it('joins each payment row with the invoice row below it, numbered as the pair’s first row', () => {
+    const rows: [number, unknown[]][] = [
+      [2, pay(4, '15340.80', '12/4/2026', 'AR0000000001', '6% DRO PLATINUM DEALER')],
+      [3, inv('SAMPLE AUTO CARE', 'DC0000000001', '11/3/2026', 'FP1211-O', 'SAMPLE OIL 4X4')],
+      [4, pay(1, '2498.52', '12/4/2026', 'AR0000000002', 'DRO BAGANI DEALER (TERMS)')],
+      [5, inv('SAMPLE MOTOR PARTS', 'DC0000000002', '11/3/2026', 'FP0255-O', 'SAMPLE 4T 12X800ML')],
+    ];
+    const out = joinSplitReportRows(rows, index);
+    expect(out.joined).toBe(2);
+    expect(out.rows).toEqual([
+      [2, ['SAMPLE AUTO CARE', 'DC0000000001', '11/3/2026', 'FP1211-O', 'SAMPLE OIL 4X4', 4, 0, '15340.80', '12/4/2026', 'AR0000000001', 'In House/ Sample SS/ Sample SM', '6% DRO PLATINUM DEALER']],
+      [4, ['SAMPLE MOTOR PARTS', 'DC0000000002', '11/3/2026', 'FP0255-O', 'SAMPLE 4T 12X800ML', 1, 0, '2498.52', '12/4/2026', 'AR0000000002', 'In House/ Sample SS/ Sample SM', 'DRO BAGANI DEALER (TERMS)']],
+    ]);
+    const parsed = parseRawReportRow(2, Object.fromEntries(RAW_REPORT_HEADERS.map((h) => [h, out.rows[0]![1][index[h]]])) as never);
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.line).toMatchObject({ invoiceNo: 'DC0000000001', invoiceDate: '2026-11-03', orDate: '2026-12-04', quantity: '4.0000', amount: '15340.8000' });
+  });
+
+  it('leaves a report whose lines are already one row each as it is', () => {
+    const whole: [number, unknown[]][] = [[2, ['SAMPLE', 'DC1', '11/3/2026', 'P1', 'OIL 12X1', 1, 0, '100', '12/4/2026', 'AR1', 'A/ B/ C', 'LIST']]];
+    expect(joinSplitReportRows(whole, index)).toEqual({ rows: whole, joined: 0 });
   });
 });

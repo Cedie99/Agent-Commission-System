@@ -6,6 +6,8 @@ import { agentPdf, agentPdfDefinition, worksheetPdf, worksheetPdfDefinition } fr
 
 // Invented lines and codes, computed with the real worksheet math.
 const input = (over: Partial<WorksheetLineInput>): WorksheetLineInput => ({
+  // The SRP date (rules srpDate = SO_DATE): an SO dated on the invoice date.
+  salesOrder: { soNo: 'SO0000000001', orderDate: over.invoiceDate ?? '2026-06-01' },
   id: 'l1',
   invoiceDate: '2026-06-01',
   invoiceNo: 'ORX000000001',
@@ -49,7 +51,7 @@ const view: WorksheetView = {
   batch: { id: '00000000-0000-0000-0000-000000000001', fileName: 'deposit.xlsx', createdAt: '2026-07-01T00:00:00.000Z' },
   months: [{ month: '2026-06', lines: lines.length }],
   month: '2026-06',
-  setup: { customers: 1, pricelists: 1, ruleVersions: 1 },
+  setup: { customers: 1, pricelists: 1, ruleVersions: 1, erpPrices: 0, erpSrpChannels: [] },
   lines,
   summary: summarizeWorksheet(lines),
   options: { tpfs: [], scs: [] },
@@ -57,6 +59,7 @@ const view: WorksheetView = {
   register: { paidElsewhereLines: 0, changedSincePaidLines: 0, possiblyPaidLines: 0 },
   // An invented name: AGENT A is in People, the other codes aren't.
   agentNames: { 'AGENT A': 'Juana Example' },
+  unlinkedSalesmen: [],
 };
 
 /** An invented name, as the downloading account would have it. */
@@ -171,7 +174,7 @@ describe('one agent code’s Excel file', () => {
     expect(agentFileName('2026-06', { role: 'SS', code: 'SPEC B' }, 'pdf')).toBe('COMMISSION JUNE 2026 - SPEC B (SS).pdf');
   });
 
-  it('lists only the lines that pay it, with its share, then its total', async () => {
+  it("lists only the lines that pay it, in Finance's per-agent columns, then its total", async () => {
     const mine = payeeLines(view, agent);
     expect(mine.map((m) => m.line.id)).toEqual(['a', 'b']); // the held line pays nobody
     const { wb, rows, below } = await read(await agentWorkbook(view, agent, PREPARER));
@@ -180,17 +183,19 @@ describe('one agent code’s Excel file', () => {
     expect(title![0]).toBe('COMMISSION JUNE 2026');
     expect(who![0]).toBe('AGENT A · Juana Example · Account Specialist (AS)');
     const col = (name: string) => header!.indexOf(name);
-    // Only the AS commission types, not SS / SM / TP / SC.
-    expect(header).toContain('Volume commission');
-    expect(header).not.toContain('SASI');
+    // Finance's per-agent sheet: the sale and its P&V, then what the AS is paid; not SS / SM / TP / SC columns.
+    expect(header!.slice(0, 5)).toEqual(['INVOICE REFERENCE', 'CUSTOMER NAME', 'SALES CHANNEL', 'PRODUCT DESCRIPTION', 'VOLUME']);
+    expect(header).toContain('VOLUME AMOUNT');
+    expect(header).not.toContain('SASI AMOUNT');
+    expect(header).not.toContain('COLLECTION PERIOD'); // actual days: never in a file
     expect(body).toHaveLength(mine.length + 1);
-    expect(body[0]![col('Invoice no.')]).toBe('ORX000000001');
-    expect(body[0]![col('Commission')]).toBe(Number(mine[0]!.payout.amount));
+    expect(body[0]![col('INVOICE REFERENCE')]).toBe('ORX000000001');
+    expect(body[0]![col('NET P&V COMM RECEIVABLE')]).toBe(Number(mine[0]!.payout.amount));
     const total = body.at(-1)!;
-    expect(total[col('Collected')]).toBe('Total');
-    expect(total[col('Liters')]).toBe(300);
+    expect(total[col('INVOICE REFERENCE')]).toBe('TOTAL');
+    expect(total[col('VOLUME')]).toBe(300);
     const payee = view.summary.payees.find((p) => p.role === 'AS' && p.code === 'AGENT A')!;
-    expect(total[col('Commission')]).toBe(Number(payee.amount));
+    expect(total[col('NET P&V COMM RECEIVABLE')]).toBe(Number(payee.amount));
     expect(header!.some((h) => /day|grace/i.test(String(h)))).toBe(false);
     expect(below('AGENT A (AS)').flat()).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:']));
   });
@@ -242,7 +247,26 @@ describe('commission worksheet PDF', () => {
     expect(all).toContain('ORX000000002');
     expect(all).not.toContain('ORX000000003'); // the held line
     const [lines] = tableHeaders(def);
-    expect(lines).toEqual(['Collected', 'OR no.', 'Invoice date', 'Invoice no.', 'Customer', 'Item', 'Liters', 'Total sales', 'Term', 'Volume', 'Price', 'Less TP', 'Floor', 'Commission']);
+    expect(lines).toEqual([
+      'INVOICE REFERENCE',
+      'CUSTOMER NAME',
+      'SALES CHANNEL',
+      'PRODUCT DESCRIPTION',
+      'VOLUME',
+      'SELLING PRICE',
+      'TOTAL SALES',
+      'VOLUME RATE',
+      'VOLUME AMOUNT',
+      'SRP PER LITER',
+      'PRICE EXCESS',
+      'PRICE COMMISSION RATE',
+      'PRICE COMMISSION AMOUNT',
+      'TOTAL P&V COMMISSIONS',
+      'LESS TP COMMISSION',
+      'TOTAL P&V COMMI',
+      'NET P&V COMM RECEIVABLE',
+      'TERMS',
+    ]);
     expect(texts(def.content.at(-1))).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:']));
     // Without a name, the line is left to write on.
     expect(texts(agentPdfDefinition(view, agent, { at }).content.at(-1))).not.toContain(PREPARER);

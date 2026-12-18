@@ -86,10 +86,14 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - Calendar dates are `'YYYY-MM-DD'` strings in the engine and on the wire, and `@db.Date` in the DB. Don't do timezone math.
 - After changing `packages/shared` or `packages/engine`, rebuild (`pnpm build:packages`), or keep `pnpm dev` running (tsup watch). The API consumes `dist/`.
 - Long work (import validation, run computation) runs in pg-boss jobs (`apps/api/src/jobs`). The UI polls status.
-- Imports: SALES and COLLECTIONS (Deposit report page, `/imports`) and PRICELIST (Price Lists page: the ERIC6 "Price List Item" .xlsm
+- Deposit report payments are CR and AR receipts only: TR (temporary receipt) rows are left out, and a line with only
+  TRs isn't collected yet (`selectReportLines` in `collection-report.ts`). The CR/AR date is the collection date.
+- Imports (upload limit `MAX_UPLOAD_MB`, default 100; .xlsx, .xlsm, .csv, and ERIC6's legacy .xls via SheetJS `readXlsSheets` in `imports/parse.ts`, which joins "Page 1 part1/part2…" sheets — master data too; the deposit report .xls puts each line on two rows, payment half first, joined by `joinSplitReportRows`): SALES and COLLECTIONS (Deposit report page, `/imports`) and PRICELIST (Price Lists page: the ERIC6 "Price List Item" .xlsm
   export, two header rows, ~46,000 rows). Both pages share the preview and history in `components/app/import-review.tsx`.
   Workbooks are streamed (`readWorkbookRows` in `imports/parse.ts`), falling back to ExcelJS's in-memory reader when a
-  file can't be streamed. Price list rows go to `ErpPriceListItem` with ERIC6's 5 decimal places (`Decimal(18,5)`, the
+  file can't be streamed. Staged and imported rows are saved with `bulkInsert` (`common/bulk-insert.ts`: one
+  `INSERT … unnest` per 5,000 rows, values sent as text and cast by PostgreSQL, so decimals and dates stay exact), not
+  createMany. A new column on those tables must be added to its column list. Price list rows go to `ErpPriceListItem` with ERIC6's 5 decimal places (`Decimal(18,5)`, the
   one exception to 4 dp). They are reference data only: the SRP still comes from `Pricelist` (open questions #24–#28, #43, #44).
   Re-imports (`planPriceListRows`): an item already saved with a new effective date is UPDATED and added as a new
   version (earlier versions are never overwritten); the same date with different values is UPDATED and replaces that
@@ -108,7 +112,9 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   (old `Customer`/`Product`/`Pricelist`/`RateTable` stay for the hidden engine); the channel pricelist is
   `ChannelPricelist` (an upload can be deleted: `DELETE /master-data/imports/:id` removes what its commit saved;
   after the first upload the app is the master: Finance adds a pricelist version from a date, copied from another, and
-  adds / changes / removes its items in the app, `pricelistItemFromInput` in `master-data.ts`); the rules are versioned JSON in `CommissionRuleVersion` (`packages/shared/src/commission-rules.ts`,
+  adds / changes / removes its items in the app, `pricelistItemFromInput` in `master-data.ts`); the same page reads ERIC6's
+  Employee Master (salesman teams → `ErpSalesman`) and Customer Master (customers; AS / SS / SM from the customer's salesman
+  team, each ERIC6 name linked once to an agent code in `ErpAgentName`; structure from who is in house; `erp-masters.ts`); the rules are versioned JSON in `CommissionRuleVersion` (`packages/shared/src/commission-rules.ts`,
   seeded from Finance's Commission Reference); TPF and SC are `TpfAgreement` / `SpecialCommission`. Agent codes
   (Finance's nicknames, "IH" = in-house) are matched to `Person` by code or alias; never commit Finance's workbook.
 - Commission worksheet (menu "2 Every month", `commission:read` / `commission:write`, Finance and Admin only: it shows
@@ -116,7 +122,10 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   and the master data. Pure math in `packages/shared/src/commission-worksheet.ts` (tests reproduce workbook rows);
   API `apps/api/src/worksheet`. Finance's manual columns per line (TPF no., SC code, credit approval, discount flags, SRP
   override, no price commission, less credit memo, exception resolved with a reason) are columns on `CollectionReportLine`.
-  Payees are agent codes (People records optional); "IH" is never paid. The page and its files show each code with the
+  Payees are agent codes (People records optional); "IH" is never paid. AS / SS / SM are the salesman team **on the
+  invoice** (deposit report Salesman column → `ErpAgentName` codes, `saleTeam` in `erp-masters.ts`; decided 2026-12-17:
+  the salesman at the time of the sale is paid), the customer's team only when that column is blank; an unlinked name
+  holds the line (SALESMAN_NOT_LINKED, linked from the worksheet page). The page and its files show each code with the
   name of the person in People with that code or alias (`agentNames` in the worksheet and weekly views).
   **Download Excel / Download PDF** (`GET /commission-worksheet/export.xlsx|.pdf`, `worksheet/worksheet-export.ts`,
   `worksheet/worksheet-pdf.ts`): the upload and month shown (totals by agent code, then every line); with `role` + `code`,
@@ -140,6 +149,24 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   and each share its line's month and a snapshot for the WEEKLY COMMISSION export. The Weekly (AS) tab and an AS's lines
   panel download the week as Excel / PDF (`worksheet/weekly-export.ts`, `weeklyFileAgents`: to pay and already paid), with the
   worksheet files' helpers and Prepared by / Approved by. Open questions 63–67.
+- Import Finance's inputs (worksheet header, `worksheet/finance-inputs.ts`, pure part `packages/shared/src/finance-inputs.ts`):
+  the master data upload also reads the workbook's `Commission Computation` sheet (`masterMeta.financeInputs`) and the
+  worksheet copies its TPF / SC / credit / discount flags / blanked price excess onto a deposit upload's matching lines.
+  TPF suggestions (`tpfSuggestions`): a customer's recurring TPF is suggested, never applied on its own.
+- SRP date (`srpDate` in the rules, default SO_DATE): every SRP is looked up on the **SO date**, from ERIC6's Sales Register
+  by invoice (CU010, legacy .xls read with SheetJS, or ERIC6's PDF of it read with pdf.js: `readPdfTable` in `imports/parse.ts`, layout in `imports/pdf-table.ts`, text PDFs only, long names cut short as printed; Sales orders page, SALES_ORDERS imports → `SalesOrderLine`, deletable, in use once
+  read). Matched by invoice no. = Document No. (`indexSalesOrders` in `packages/shared/src/sales-orders.ts`); no SO found →
+  MISSING_SO_DATE (the line is held unless Finance typed the SRP). Customer and rules versions and the term stay on the invoice date.
+- SRP source (`srpFromErpList` in the rules, `packages/shared/src/erp-srp.ts`): a channel's SRP can come from an ERIC6 brand
+  price list (e.g. DR → PLATINUM/COMET DISTRIBUTOR) in force on the SRP date, per liter of the unit in the deposit line's own
+  packaging (no channel pricelist needed; items matched by `erpPriceKey`: "-O" and 2025's "-N2" codes are one product); `SO_PRICE` = the item's UNIT PRICE on its Sales Register row ÷ its Liters
+  (else the line's packaging liters; PL 2026-12-14 to 12-18, now `INVOICE`); `INVOICE` = the invoice's own list (Price List column), also the fallback when
+  `srpInvoiceListFallback`; else the channel pricelist. Similar items (`SrpReference`, `packages/shared/src/srp-references.ts`,
+  API `apps/api/src/rates/srp-references.ts`, page `/similar-items`, kept by Sales Support: `srpref:write`): an item with no
+  brand list price takes a named similar Platinum / Comet item's brand list price in the line's kind of package, per liter
+  of ITS package (`similarItemSrp`), before the invoice-list fallback (`similarItem` in the worksheet context). Sales Support
+  fills one column (Y / code / blank) of a downloaded sheet with guessed suggestions (`suggestSimilarItem`) and uploads it back (checked first, all or nothing). The ERIC6 Price Lists page is Set up step 4; Channel pricelists (old) is under Reference. The agent
+  panel and its files use Finance's per-agent sheet columns (`financeSheetColumns` in `packages/shared/src/finance-sheet.ts`).
 - Carry forward (`apps/api/src/worksheet/carry-forward.ts`): when a deposit report is read, each line copies Finance's
   manual columns and adjustments from the latest earlier upload with the same `invoiceLineKey` (`carriedFromBatchId`).
   A new manual column on `CollectionReportLine` must be added there too.

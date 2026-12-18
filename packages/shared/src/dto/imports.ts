@@ -11,6 +11,8 @@ import { cellToIsoDate, zYearMonth } from '../zod';
  *    (packages/shared/src/collection-report.ts).
  *  - PRICELIST: the ERIC6 "Price List Item" export (Price Lists page). Read through a column mapping
  *    (ImportMapping.config), previewed, then committed into ErpPriceListItem.
+ *  - SALES_ORDERS: ERIC6's Sales Register by invoice (CU010, legacy .xls), fixed format: each invoice line's Sales
+ *    Order and SO date, for the SRP date (packages/shared/src/sales-orders.ts). In use as soon as it is read.
  * SALES is retired: no new uploads; older batches stay listed.
  */
 
@@ -44,6 +46,7 @@ export const FIELDS_BY_TYPE: Record<ImportType, ImportFieldDef[]> = {
   COLLECTIONS: [],
   PRICELIST: PRICELIST_FIELDS,
   MASTER_DATA: [],
+  SALES_ORDERS: [],
 };
 
 /** Decimal places kept for ERIC6 price list prices and discounts (ERIC6 shows 5, e.g. 12.34567). */

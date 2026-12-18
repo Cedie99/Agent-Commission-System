@@ -7,7 +7,7 @@
  * The grace period / day limits of each term are NOT here: they stay in the confidential engine settings.
  */
 import { z } from 'zod';
-import { CHANNELS, SALES_STRUCTURES } from './enums';
+import { CHANNELS, SALES_STRUCTURES, type Channel } from './enums';
 import { D, isDecimalString, type Decimal } from './money';
 import { zIsoDate } from './zod';
 
@@ -52,6 +52,18 @@ const zRateCell = zRate.nullable();
 /** An object schema with the same schema under each of these keys. */
 const keyed = <K extends string, T extends z.ZodTypeAny>(keys: readonly K[], cell: T) => z.object(Object.fromEntries(keys.map((k) => [k, cell])) as { [P in K]: T });
 
+/** `srpFromErpList` value: the SRP is the price in the list the invoice was billed on. */
+export const SRP_INVOICE_LIST = 'INVOICE';
+/**
+ * `srpFromErpList` value: the SRP is the UNIT PRICE of the line's item on its Sales Order (Sales Register upload) ÷ the
+ * liters in the unit. PL (private label): "PL = amount in SO, that is the SRP price" (decided 2026-12-14).
+ */
+export const SRP_SO_PRICE = 'SO_PRICE';
+
+/** `srpDate`: which date an SRP is looked up on. */
+export const SRP_DATES = ['SO_DATE', 'INVOICE_DATE'] as const;
+export type SrpDate = (typeof SRP_DATES)[number];
+
 export const CommissionRules = z.object({
   /** ₱ per liter. `standard` cells left null by Finance: RM (always Non-Standard) and beyond 120 days. */
   volume: z.object({ standard: keyed(CHANNELS, keyed(COMMISSION_TERMS, zRateCell)), nonStandard: keyed(CHANNELS, keyed(COMMISSION_TERMS, zRate)) }),
@@ -61,6 +73,57 @@ export const CommissionRules = z.object({
   sasiPerLiter: keyed(CHANNELS, zRate),
   /** AMSI: share of the commission base paid to the SS and to the SM (0.5 = 50%). */
   amsi: z.object({ ss: zRate, sm: zRate }),
+  /**
+   * Where a channel's SRP comes from: the end of an ERIC6 price list name ("DISTRIBUTOR" = the brand lists PLATINUM
+   * DISTRIBUTOR, COMET DISTRIBUTOR…), its price in force on the invoice date; null = the channel pricelist. A product
+   * that isn't in such a list keeps the channel pricelist's SRP. Missing in older versions: every channel null.
+   * `INVOICE` (SRP_INVOICE_LIST): the list the invoice was billed on (the deposit report's Price List column, without its
+   * DRO / 6% copy prefix), e.g. a private label customer's own list. `SO_PRICE` (SRP_SO_PRICE): the unit price on the
+   * line's Sales Order.
+   */
+  srpFromErpList: keyed(CHANNELS, z.string().trim().toUpperCase().max(60).nullable().transform((s) => s || null))
+    .optional()
+    .transform((v) => v ?? (Object.fromEntries(CHANNELS.map((c) => [c, null])) as Record<Channel, string | null>)),
+  /** A product that isn't in the channel's ERIC6 list takes its SRP from the invoice's own list. Missing in older versions: false. */
+  srpInvoiceListFallback: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? false),
+  /**
+   * The date every SRP is looked up on (ERIC6 brand lists, the invoice's own list, the channel pricelist): SO_DATE = the
+   * order date of the Sales Order the invoice was billed from (Sales Register upload, CU010), INVOICE_DATE = the invoice
+   * date. With SO_DATE, a line whose SO isn't found is held (MISSING_SO_DATE). Missing in saved versions: SO_DATE
+   * (decided 2026-12-11).
+   */
+  srpDate: z
+    .enum(SRP_DATES)
+    .optional()
+    .transform((v) => v ?? 'SO_DATE'),
+  /**
+   * The channels whose lines can earn a price excess (selling price per liter − SRP per liter); every other channel's
+   * price excess is 0 (volume commission only). Missing in saved versions: END USER only (decided 2026-12-16).
+   */
+  priceExcessChannels: z
+    .array(z.enum(CHANNELS))
+    .optional()
+    .transform((v) => v ?? (['EU'] as Channel[])),
+  /**
+   * Sales Managers (agent codes) who also take the SS share on their in-house customers: an IH / IH / SM customer of
+   * theirs is computed as IH / SM / SM (IH-SS-SM, AMSI). Missing in saved versions: MIKE (M. Santos) and ERIC (E. Onnagan)
+   * (decided 2026-12-16; MDOS, JKOS and other IH / IH / SM customers stay unpaid).
+   */
+  inHouseSmTakesSs: z
+    .array(z.string().trim().toUpperCase().min(1).max(60))
+    .optional()
+    .transform((v) => v ?? ['MIKE', 'ERIC']),
+  /**
+   * When the SM is also the line's SS (same agent code, e.g. IH / ERIC / ERIC), the SM share isn't paid: that agent gets
+   * the SS share only. Finance's workbook does this on every such line (found 2026-12-18). Missing in saved versions: true.
+   */
+  noSmShareWhenSs: z
+    .boolean()
+    .optional()
+    .transform((v) => v ?? true),
   structures: keyed(SALES_STRUCTURES, z.object({ code: z.enum(COMMISSION_CODES), description: z.string().max(300) })),
   /** Approved discounts: share of the channel SRP × liters (0.06 = 6%). */
   discounts: keyed(DISCOUNT_KEYS, z.object({ label: z.string().trim().min(1).max(60), percent: zRate })),
@@ -120,6 +183,14 @@ export const WORKBOOK_COMMISSION_RULES: CommissionRules = {
   priceRate: terms('0.8', '0.8', '0.8', '0.6', '0.4', '0.2', '0'),
   sasiPerLiter: { EU: '0.5', DL: '0.5', DR: '0.25', TB: '0.25', PL: '0.25', RM: '0.1' },
   amsi: { ss: '0.5', sm: '0.1' },
+  // The workbook's Pricelist sheet for every channel.
+  srpFromErpList: { EU: null, DL: null, DR: null, TB: null, PL: null, RM: null },
+  srpInvoiceListFallback: false,
+  // Finance's workbook prices on the invoice date; the app's rules versions use the SO date (decided 2026-12-11).
+  srpDate: 'SO_DATE',
+  priceExcessChannels: ['EU'],
+  inHouseSmTakesSs: ['MIKE', 'ERIC'],
+  noSmShareWhenSs: true,
   structures: {
     AS_SS_SM: { code: 'PV_SASI', description: 'Account Specialist acquired customer (regular freelance sales)' },
     SS_SS_SM: { code: 'SASI_AMSI', description: 'Sales Specialist acquired customer (regular SS or SM generated sales)' },

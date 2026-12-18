@@ -4,7 +4,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { Download } from 'lucide-react';
+import { Download, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ImportBatchView, ImportRowError, ImportType } from '@ocs/shared';
 import { ListPrice, Peso, Qty, StatusBadge } from '@/components/app/format';
@@ -40,7 +40,7 @@ const PRICELIST_FILTERS: [Filter, string][] = [
   ['duplicates', 'Already imported'],
   ['errors', 'Errors'],
 ];
-const TYPE_LABELS: Record<ImportType, string> = { SALES: 'Sales', COLLECTIONS: 'Collections', PRICELIST: 'Price list', MASTER_DATA: 'Master data' };
+const TYPE_LABELS: Record<ImportType, string> = { SALES: 'Sales', COLLECTIONS: 'Collections', PRICELIST: 'Price list', MASTER_DATA: 'Master data', SALES_ORDERS: 'Sales Register' };
 
 export const fileInputClass = 'text-xs file:mr-2 file:rounded file:border file:border-input file:bg-card file:px-2 file:py-1';
 
@@ -55,8 +55,11 @@ export async function sendImportFile(type: ImportType, input: HTMLInputElement |
   return api<ImportBatchView>('/imports', { method: 'POST', body: fd });
 }
 
-/** One import's rows, with Commit / Discard. Give it key={batchId} so each import starts on its first page. */
-export function ImportPreview({ batchId }: { batchId: string | null }) {
+/**
+ * One import's rows, with Commit / Discard. Give it key={batchId} so each import starts on its first page.
+ * A Sales Register upload can also be deleted (with its saved SO lines); `onDeleted` then clears the selection.
+ */
+export function ImportPreview({ batchId, onDeleted }: { batchId: string | null; onDeleted?: () => void }) {
   const qc = useQueryClient();
   const canWrite = can('imports:write');
   const [filter, setFilter] = useState<Filter>('all');
@@ -83,9 +86,21 @@ export function ImportPreview({ batchId }: { batchId: string | null }) {
     },
   });
 
+  const remove = useMutation({
+    mutationFn: () => api(`/imports/${batchId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['imports'] });
+      // The worksheet's SO dates come from these uploads.
+      void qc.invalidateQueries({ queryKey: ['commission-worksheet'] });
+      onDeleted?.();
+    },
+  });
+
   const b = batch.data;
   const isPriceList = b?.type === 'PRICELIST';
-  const fieldsShown = b?.type === 'COLLECTIONS' ? COLLECTION_COLS : isPriceList ? PRICELIST_COLS : SALES_COLS;
+  const fieldsShown = b?.type === 'COLLECTIONS' ? COLLECTION_COLS : isPriceList ? PRICELIST_COLS : b?.type === 'SALES_ORDERS' ? SALES_ORDER_COLS : SALES_COLS;
+  // A Sales Register is in use as soon as it is read: nothing to commit, only Discard.
+  const commits = b?.type !== 'SALES_ORDERS';
   const rowColumns = useMemo<ColumnDef<StagedRow>[]>(
     () => [
       { header: 'Row', accessorKey: 'rowNo', meta: { numeric: true } },
@@ -141,14 +156,30 @@ export function ImportPreview({ batchId }: { batchId: string | null }) {
             <Button variant="outline" size="sm" onClick={() => void download(`/imports/${b.id}/error-report`, 'errors.xlsx')} disabled={!ready || (b.errorCount === 0 && b.duplicateCount === 0)}>
               <Download /> Error report
             </Button>
+            {canWrite && b.type === 'SALES_ORDERS' && ready && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-destructive"
+                onClick={() =>
+                  confirm(`Delete this Sales Register upload (${b.fileName})? Its SO dates are removed permanently. Worksheet lines whose invoices aren't in another upload will be held as "No SO date".`) &&
+                  remove.mutate()
+                }
+                disabled={remove.isPending}
+              >
+                <Trash2 /> {remove.isPending ? 'Deleting…' : 'Delete'}
+              </Button>
+            )}
             {canWrite && b.status === 'VALIDATED' && (
               <>
                 <Button variant="outline" size="sm" onClick={() => action.mutate('discard')} disabled={action.isPending}>
                   Discard
                 </Button>
-                <Button size="sm" onClick={() => action.mutate('commit')} disabled={action.isPending}>
-                  {action.isPending && action.variables === 'commit' ? 'Committing…' : `Commit ${b.validCount.toLocaleString()} row${b.validCount === 1 ? '' : 's'}`}
-                </Button>
+                {commits && (
+                  <Button size="sm" onClick={() => action.mutate('commit')} disabled={action.isPending}>
+                    {action.isPending && action.variables === 'commit' ? 'Committing…' : `Commit ${b.validCount.toLocaleString()} row${b.validCount === 1 ? '' : 's'}`}
+                  </Button>
+                )}
               </>
             )}
           </div>
@@ -213,6 +244,7 @@ export function ImportPreview({ batchId }: { batchId: string | null }) {
               </Alert>
             )}
             {action.error && <Alert className="mb-2">{action.error.message}</Alert>}
+            {remove.error && <Alert className="mb-2">{remove.error.message}</Alert>}
             <DataTable columns={rowColumns} data={rows.data?.items ?? []} loading={rows.isLoading} maxHeight="420px" rowClassName={(r) => (r.errors.length ? 'bg-red-50/50' : undefined)} />
             {rows.data && <Pager page={page} pageSize={rows.data.pageSize} total={rows.data.total} onPage={setPage} />}
           </>
@@ -298,6 +330,23 @@ const PRICELIST_COLS: ColumnDef<StagedRow>[] = [
     accessorFn: (r) => (r.parsed?.changeText as string | null | undefined) ?? null,
     cell: ({ getValue }) => <div className="max-w-[360px] whitespace-normal">{getValue<string | null>() ?? ''}</div>,
   },
+];
+
+/** A Sales Register (CU010) row: parsed when valid (dates as YYYY-MM-DD), else the raw cells under ERIC6's headers. */
+const so = (parsedKey: string, header: string) => (r: StagedRow) => (r.parsed?.[parsedKey] ?? r.raw[header] ?? null) as string | null;
+const SALES_ORDER_COLS: ColumnDef<StagedRow>[] = [
+  { header: 'T.C.', id: 'tc', accessorFn: so('transactionCode', 'T.C.') },
+  { header: 'Invoice (Document No.)', id: 'doc', accessorFn: so('documentNo', 'Document No.') },
+  { header: 'Invoice date', id: 'docDate', accessorFn: so('documentDate', 'Document Date'), cell: ({ getValue }) => dateText(getValue<string | null>()) },
+  { header: 'SO', id: 'so', accessorFn: so('soNo', 'SO Number') },
+  { header: 'SO date', id: 'soDate', accessorFn: so('orderDate', 'Order Date'), cell: ({ getValue }) => dateText(getValue<string | null>()) },
+  { header: 'Customer', id: 'cust', accessorFn: so('customerName', 'SALES COM CUSTOMER') },
+  { header: 'Item', id: 'item', accessorFn: so('itemNumber', 'Item Number') },
+  { header: 'Description', id: 'desc', accessorFn: so('itemDescription', 'Item Description') },
+  { header: 'Qty', id: 'qty', accessorFn: so('quantity', 'Quantity'), cell: ({ getValue }) => <Qty value={valueOrNull(getValue())} />, meta: { numeric: true } },
+  { header: 'U/M', id: 'um', accessorFn: so('unit', 'U/M') },
+  { header: 'Liters / unit', id: 'lpu', accessorFn: so('litersPerUnit', 'Liters'), cell: ({ getValue }) => <Qty value={valueOrNull(getValue())} />, meta: { numeric: true } },
+  { header: 'Unit price', id: 'price', accessorFn: so('unitPrice', 'UNIT PRICE'), cell: ({ getValue }) => <Peso value={valueOrNull(getValue())} />, meta: { numeric: true } },
 ];
 
 /** Only decimal strings reach the money formatter; raw invalid cells are shown as text. */

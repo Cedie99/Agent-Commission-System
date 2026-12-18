@@ -28,7 +28,7 @@ import { cellToIsoDate } from './zod';
 export type Cells = readonly unknown[];
 export type SheetRows = readonly (readonly [number, Cells])[];
 
-export const MASTER_LISTS = ['customers', 'people', 'pricelist', 'tpf', 'sc'] as const;
+export const MASTER_LISTS = ['customers', 'people', 'pricelist', 'tpf', 'sc', 'salesmen'] as const;
 export type MasterList = (typeof MASTER_LISTS)[number];
 export const MASTER_LIST_LABELS: Record<MasterList, string> = {
   customers: 'Customers',
@@ -36,6 +36,7 @@ export const MASTER_LIST_LABELS: Record<MasterList, string> = {
   pricelist: 'Pricelist',
   tpf: 'TP agreements (TPF)',
   sc: 'Special commissions (SC)',
+  salesmen: 'Salesman teams (ERIC6)',
 };
 /** The workbook sheet each list is read from. People are the AGENTS list beside the Customer List. */
 export const MASTER_SHEETS: Record<MasterList, string> = {
@@ -44,6 +45,7 @@ export const MASTER_SHEETS: Record<MasterList, string> = {
   pricelist: 'Pricelist',
   tpf: 'TPF Listing',
   sc: 'Special Comm Listing',
+  salesmen: 'Employee Master',
 };
 
 /** Customer names are keys: trimmed, upper case, single spaces (Excel's MATCH ignores case). */
@@ -148,6 +150,10 @@ export interface CustomerRecord {
   structure: SalesStructure | null;
   commissionType: CommissionType | null;
   withTp: boolean;
+  /** ERIC6 Customer Master rows only (erp-masters.ts): its Active, Salesman team code, and where the record came from. */
+  active?: boolean;
+  salesmanCode?: string | null;
+  source?: 'ERIC6';
 }
 
 export interface PersonRecord {

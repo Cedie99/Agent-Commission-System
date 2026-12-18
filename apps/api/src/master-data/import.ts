@@ -1,6 +1,7 @@
 /**
  * The master data import: Finance's commission workbook (or a file with the same sheets) → customers, people,
- * a pricelist version, TP agreements and special commissions. Upload → read in the background and compared
+ * a pricelist version, TP agreements and special commissions; or ERIC6's Customer Master / Employee Master exports →
+ * customers (AS / SS / SM from their salesman team) and salesman teams (packages/shared/src/erp-masters.ts). Upload → read in the background and compared
  * with what is saved (NEW / UPDATED / UNCHANGED / DUPLICATE, with the reasons) → Finance commits the lists
  * they choose. Nothing is saved until then, and nothing already saved is deleted by an import.
  */
@@ -18,6 +19,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Put,
   Query,
   UploadedFile,
   UseInterceptors,
@@ -29,6 +31,18 @@ import {
   CHANNELS,
   CommitMasterDataDto,
   CUSTOMER_FIELDS,
+  ERP_SALESMAN_FIELDS,
+  ERP_SHEETS,
+  erpCustomerRecord,
+  erpNameKey,
+  isErpInHouse,
+  parseErpCustomers,
+  parseErpSalesmen,
+  SaveErpNamesDto,
+  type ErpAgentNameView,
+  type ErpCustomerRow,
+  type ErpNameUse,
+  type ErpSalesmanRecord,
   CUSTOMER_INFO_FIELDS,
   D,
   fieldChanges,
@@ -37,7 +51,10 @@ import {
   MASTER_LISTS,
   MASTER_SHEETS,
   MasterRowsQuery,
+  FINANCE_INPUTS_SHEET,
   parseCustomerList,
+  parseFinanceInputs,
+  type FinanceInputRow,
   parsePricelist,
   parseSpecialCommListing,
   parseTpfListing,
@@ -68,6 +85,7 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
+import { bulkInsert } from '../common/bulk-insert';
 import { dateFromIso, dateFromIsoOrNull, isoDateOrNull, toPrismaOrNull, wire } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
@@ -79,14 +97,18 @@ const UPLOAD_DIR = resolve(process.env.UPLOAD_DIR ?? './uploads');
 /** Finance's whole commission workbook is ~46 MB, so this upload has its own, larger limit. */
 const MAX_MB = Number.parseInt(process.env.MASTER_UPLOAD_MAX_MB ?? '100', 10);
 
-/** Stored on the batch (ImportBatch.masterMeta). */
-interface MasterImportMeta {
+/** Stored on the batch (ImportBatch.masterMeta). Server-side only: views pick what they show. */
+export interface MasterImportMeta {
   sheets: Record<MasterList, { sheet: string; found: boolean }>;
   unknownAgentCodes: { code: string; uses: number }[];
   commit: MasterImportCommit | null;
+  /** Finance's per-line inputs from the Commission Computation sheet; absent when it wasn't in the file. */
+  financeInputs?: FinanceInputRow[];
+  /** ERIC6 Customer Master uploads: the salesman names its teams use and their agent codes (when read). */
+  erpNames?: ErpNameUse[];
 }
 
-type Rec = CustomerRecord | PersonRecord | PricelistItemRecord | TpfRecord | ScRecord;
+type Rec = CustomerRecord | PersonRecord | PricelistItemRecord | TpfRecord | ScRecord | ErpSalesmanRecord;
 interface Staged {
   list: MasterList;
   sheetRow: number;
@@ -141,7 +163,7 @@ export class MasterImportService implements OnModuleInit {
 
   async upload(file: Express.Multer.File | undefined, user: RequestUser) {
     if (!file) throw new BadRequestException('No file uploaded (field "file")');
-    if (!/\.(xlsx|xlsm)$/i.test(file.originalname)) throw new BadRequestException('Upload the commission workbook as .xlsx (or .xlsm)');
+    if (!/\.(xlsx|xlsm|xls)$/i.test(file.originalname)) throw new BadRequestException('Upload the workbook as .xlsx, .xlsm or .xls');
     const fileHash = createHash('sha256').update(file.buffer).digest('hex');
     const storedPath = join(UPLOAD_DIR, `${randomUUID()}-${basename(file.originalname).replace(/[^\w.-]/g, '_')}`);
     await writeFile(storedPath, file.buffer);
@@ -159,27 +181,37 @@ export class MasterImportService implements OnModuleInit {
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
     const fileErrors: ImportRowError[] = [];
     try {
-      const sheets = await readMasterSheets(await readFile(batch.storedPath));
+      const sheets = await readMasterSheets(await readFile(batch.storedPath), batch.fileName);
       const today = new Date().toISOString().slice(0, 10);
       const { rules, saved: rulesSaved } = await this.rules.rulesFor(today);
       if (!rulesSaved) fileErrors.push({ rowNo: 0, message: "Warning: no commission rules are saved yet, so Finance's workbook packaging table was used for prices per liter" });
 
       const cl = sheets.get(MASTER_SHEETS.customers);
       const { customers, people } = cl ? parseCustomerList(cl) : { customers: null, people: null };
+      // ERIC6's exports: salesman teams from the Employee Master; customers from the Customer Master when the file
+      // has no Finance Customer List.
+      const erpFile = sheets.has(ERP_SHEETS.customers) || sheets.has(ERP_SHEETS.employees);
+      const salesmen = sheets.has(ERP_SHEETS.employees) ? parseErpSalesmen(sheets.get(ERP_SHEETS.employees)!) : null;
+      const erp = !customers?.found && sheets.has(ERP_SHEETS.customers) ? await this.erpCustomers(parseErpCustomers(sheets.get(ERP_SHEETS.customers)!), salesmen) : null;
       const parsed: Record<MasterList, ParsedSheet<Rec> | null> = {
-        customers,
+        customers: erp?.customers ?? customers,
+        salesmen,
         people,
         pricelist: sheets.has(MASTER_SHEETS.pricelist) ? parsePricelist(sheets.get(MASTER_SHEETS.pricelist)!, rules) : null,
         tpf: sheets.has(MASTER_SHEETS.tpf) ? parseTpfListing(sheets.get(MASTER_SHEETS.tpf)!) : null,
         sc: sheets.has(MASTER_SHEETS.sc) ? parseSpecialCommListing(sheets.get(MASTER_SHEETS.sc)!) : null,
       };
       const meta: MasterImportMeta = {
-        sheets: Object.fromEntries(MASTER_LISTS.map((l) => [l, { sheet: MASTER_SHEETS[l], found: !!parsed[l]?.found }])) as MasterImportMeta['sheets'],
+        sheets: Object.fromEntries(MASTER_LISTS.map((l) => [l, { sheet: l === 'customers' && erp ? ERP_SHEETS.customers : MASTER_SHEETS[l], found: !!parsed[l]?.found }])) as MasterImportMeta['sheets'],
         unknownAgentCodes: [],
         commit: null,
       };
+      const fin = sheets.has(FINANCE_INPUTS_SHEET) ? parseFinanceInputs(sheets.get(FINANCE_INPUTS_SHEET)!) : null;
+      if (fin?.found) meta.financeInputs = fin.rows;
+      if (erp) meta.erpNames = erp.names;
       for (const l of MASTER_LISTS) {
         if (l === 'people') continue; // read from the Customer List sheet
+        if (erpFile ? parsed[l] === null : l === 'salesmen') continue; // an ERIC6 export holds only its own sheet
         if (!meta.sheets[l].found) fileErrors.push({ rowNo: 0, message: `No "${MASTER_SHEETS[l]}" sheet (or its header row) in this file: ${MASTER_LIST_LABELS[l]} will not be imported` });
       }
 
@@ -194,25 +226,21 @@ export class MasterImportService implements OnModuleInit {
       await this.prisma.$transaction(
         async (tx) => {
           await tx.masterDataRow.deleteMany({ where: { batchId } });
-          for (let i = 0; i < staged.length; i += 2000) {
-            await tx.masterDataRow.createMany({
-              data: staged.slice(i, i + 2000).map((s) => ({
-                batchId,
-                list: s.list,
-                sheetRow: s.sheetRow,
-                key: s.key,
-                change: s.change,
-                record: s.record as unknown as Prisma.InputJsonValue,
-                changes: s.changes,
-                issues: s.issues,
-              })),
-            });
-          }
+          await bulkInsert<(typeof staged)[number]>(tx, 'MasterDataRow', [
+            { name: 'batchId', type: 'uuid', value: () => batchId },
+            { name: 'list', type: 'text', value: (s) => s.list },
+            { name: 'sheetRow', type: 'int', value: (s) => s.sheetRow },
+            { name: 'key', type: 'text', value: (s) => s.key },
+            { name: 'change', type: 'text', value: (s) => s.change },
+            { name: 'record', type: 'jsonb', value: (s) => s.record as object },
+            { name: 'changes', type: 'jsonb', value: (s) => s.changes },
+            { name: 'issues', type: 'jsonb', value: (s) => s.issues },
+          ], staged);
         },
         { timeout: 300_000 },
       );
       const usable = staged.filter((s) => s.change !== 'DUPLICATE');
-      if (!usable.length) fileErrors.push({ rowNo: 0, message: "Nothing to import: none of Finance's master data sheets were found" });
+      if (!usable.length) fileErrors.push({ rowNo: 0, message: "Nothing to import: none of Finance's master data sheets (or ERIC6's Customer Master / Employee Master) were found" });
       await this.prisma.importBatch.update({
         where: { id: batchId },
         data: {
@@ -237,6 +265,66 @@ export class MasterImportService implements OnModuleInit {
       return { list, sheetRow: r.sheetRow, key: r.key, change: 'DUPLICATE', record: r.record, changes: [`Listed again: row ${r.duplicateOf} is used, as in Excel's lookups`], issues: r.issues };
     }
     return { list, sheetRow: r.sheetRow, key: r.key, change: 'NEW', record: r.record, changes: [], issues: [...r.issues] };
+  }
+
+  /**
+   * ERIC6 Customer Master rows → customer records. Each customer's salesman team comes from this file's Employee
+   * Master when it has one, else from the saved teams; each team name's agent code from the saved links. Also lists
+   * the names the teams use, with suggested codes: a person with that name / alias / code, then the codes Finance's
+   * saved assignments give the same customers.
+   */
+  private async erpCustomers(sheet: ParsedSheet<ErpCustomerRow>, fileTeams: ParsedSheet<ErpSalesmanRecord> | null) {
+    const teams = new Map<string, ErpSalesmanRecord>();
+    for (const t of await this.prisma.erpSalesman.findMany()) teams.set(t.code.toUpperCase(), { code: t.code, asName: t.asName, ssName: t.ssName, smName: t.smName, active: t.active });
+    for (const r of fileTeams?.rows ?? []) if (r.duplicateOf === null) teams.set(r.key, r.record);
+    const saved = new Map((await this.prisma.erpAgentName.findMany()).map((n) => [n.name, n.agentCode]));
+    const teamOf = (r: ErpCustomerRow) => (r.salesmanCode ? teams.get(r.salesmanCode.toUpperCase()) : undefined);
+    const rows: ParsedRow<CustomerRecord>[] = sheet.rows.map((r) => {
+      const { record, issues } = erpCustomerRecord(r.record, teamOf(r.record), (n) => saved.get(n) ?? null);
+      return { sheetRow: r.sheetRow, key: r.key, duplicateOf: r.duplicateOf, record, issues: [...r.issues, ...issues] };
+    });
+
+    const ids = new Map((await this.prisma.customerAccount.findMany({ select: { id: true, nameKey: true } })).map((a) => [a.nameKey, a.id]));
+    const current = await this.currentVersions();
+    const uses = new Map<string, ErpNameUse['uses']>();
+    const finance = new Map<string, Map<string, number>>();
+    for (const r of sheet.rows) {
+      const team = r.duplicateOf === null ? teamOf(r.record) : undefined;
+      if (!team) continue;
+      const id = ids.get(r.key);
+      const v = id ? current.get(id) : undefined;
+      for (const [pos, name, code] of [
+        ['AS', team.asName, v?.asCode],
+        ['SS', team.ssName, v?.ssCode],
+        ['SM', team.smName, v?.smCode],
+      ] as const) {
+        if (isErpInHouse(name)) continue;
+        const u = uses.get(name) ?? { AS: 0, SS: 0, SM: 0 };
+        u[pos]++;
+        uses.set(name, u);
+        if (code && code !== IN_HOUSE_CODE) {
+          const m = finance.get(name) ?? new Map<string, number>();
+          m.set(code, (m.get(code) ?? 0) + 1);
+          finance.set(name, m);
+        }
+      }
+    }
+    const personCode = new Map<string, string>();
+    for (const p of await this.prisma.person.findMany({ select: { code: true, fullName: true, aliases: true } })) {
+      for (const n of [p.fullName, p.code, ...p.aliases]) if (erpNameKey(n) && !personCode.has(erpNameKey(n))) personCode.set(erpNameKey(n), agentCode(p.code));
+    }
+    const total = (u: ErpNameUse['uses']) => u.AS + u.SS + u.SM;
+    const names = [...uses].map(([name, u]): ErpNameUse => {
+      const pc = personCode.get(name);
+      const counts = finance.get(name) ?? new Map<string, number>();
+      const suggestions: ErpNameUse['suggestions'] = [...counts].map(([code, n]) => ({ code, uses: n, from: code === pc ? ('people' as const) : ('customers' as const) }));
+      if (pc && !counts.has(pc)) suggestions.push({ code: pc, uses: 0, from: 'people' });
+      // Most customers first; a person's own code wins a tie.
+      suggestions.sort((a, b) => b.uses - a.uses || Number(b.from === 'people') - Number(a.from === 'people') || a.code.localeCompare(b.code));
+      return { name, uses: u, code: saved.get(name) ?? null, suggestions: suggestions.slice(0, 5) };
+    });
+    names.sort((a, b) => Number(a.code !== null) - Number(b.code !== null) || total(b.uses) - total(a.uses) || a.name.localeCompare(b.name));
+    return { customers: { found: true, headerRow: sheet.headerRow, rows } satisfies ParsedSheet<CustomerRecord>, names };
   }
 
   /**
@@ -281,7 +369,7 @@ export class MasterImportService implements OnModuleInit {
 
     const customers = of('customers');
     if (customers.length) {
-      const accounts = await db.customerAccount.findMany({ select: { id: true, nameKey: true, name: true, customerNo: true, sinceYear: true } });
+      const accounts = await db.customerAccount.findMany({ select: { id: true, nameKey: true, name: true, customerNo: true, sinceYear: true, active: true } });
       const current = await this.currentVersions(db);
       const byKey = new Map(accounts.map((a) => [a.nameKey, a]));
       for (const s of customers) {
@@ -292,6 +380,12 @@ export class MasterImportService implements OnModuleInit {
           continue;
         }
         const v = current.get(a.id);
+        if (r.source === 'ERIC6') {
+          // Not in ERIC6: the saved customer keeps its own.
+          r.sinceYear = a.sinceYear;
+          r.commissionType = v?.commissionType ?? 'STANDARD';
+          r.withTp = v?.withTp ?? false;
+        }
         const before: CustomerRecord = {
           name: a.name,
           customerNo: a.customerNo,
@@ -304,7 +398,8 @@ export class MasterImportService implements OnModuleInit {
           commissionType: v?.commissionType ?? null,
           withTp: v?.withTp ?? false,
         };
-        mark(s, [...fieldChanges(before, r, CUSTOMER_FIELDS), ...fieldChanges(before, r, CUSTOMER_INFO_FIELDS)]);
+        const active = r.active !== undefined && r.active !== a.active ? [`Active: ${a.active ? 'yes' : 'no'} → ${r.active ? 'yes' : 'no'}`] : [];
+        mark(s, [...fieldChanges(before, r, CUSTOMER_FIELDS), ...fieldChanges(before, r, CUSTOMER_INFO_FIELDS), ...active]);
       }
     }
 
@@ -324,6 +419,15 @@ export class MasterImportService implements OnModuleInit {
           s.issues = s.issues.filter((i) => !i.startsWith('No role'));
           mark(s, fieldChanges<PersonRecord>({ code: p.code, fullName: p.fullName, status: p.status, role: p.role }, after, PERSON_FIELDS));
         }
+      }
+    }
+
+    const teams = of('salesmen');
+    if (teams.length) {
+      const saved = new Map((await db.erpSalesman.findMany()).map((t) => [t.code.toUpperCase(), t]));
+      for (const s of teams) {
+        const t = saved.get(s.key);
+        mark(s, t ? fieldChanges<ErpSalesmanRecord>({ code: t.code, asName: t.asName, ssName: t.ssName, smName: t.smName, active: t.active }, s.record as ErpSalesmanRecord, ERP_SALESMAN_FIELDS) : null);
       }
     }
 
@@ -477,7 +581,7 @@ export class MasterImportService implements OnModuleInit {
       const n = (ch: string) => Number(mine.find((c) => c.change === ch)?.n ?? 0);
       return {
         list,
-        sheet: MASTER_SHEETS[list],
+        sheet: meta?.sheets[list]?.sheet ?? MASTER_SHEETS[list],
         found: meta?.sheets[list]?.found ?? false,
         rows: mine.reduce((t, c) => t + Number(c.n), 0),
         NEW: n('NEW'),
@@ -487,7 +591,7 @@ export class MasterImportService implements OnModuleInit {
         withIssues: mine.filter((c) => c.change !== 'DUPLICATE').reduce((t, c) => t + Number(c.issues), 0),
       };
     });
-    return { batch: this.batchView(b, emails.get(b.uploadedById) ?? b.uploadedById), lists, unknownAgentCodes: meta?.unknownAgentCodes ?? [], commit: meta?.commit ?? null };
+    return { batch: this.batchView(b, emails.get(b.uploadedById) ?? b.uploadedById), lists, unknownAgentCodes: meta?.unknownAgentCodes ?? [], commit: meta?.commit ?? null, financeInputRows: meta?.financeInputs?.length ?? null, erpNames: meta?.erpNames ?? null };
   }
 
   async rows(id: string, q: MasterRowsQuery) {
@@ -533,6 +637,10 @@ export class MasterImportService implements OnModuleInit {
       changes: [],
       issues: r.issues as string[],
     }));
+    // Read before names without a code counted as in house: their customers would be saved with no AS / SS / SM.
+    if (staged.some((s) => s.list === 'customers' && s.issues.some((i) => i.startsWith('No agent code yet')))) {
+      throw new ConflictException('This file was read under an older rule: click "Save codes and read the file again" first');
+    }
     if (lists.includes('pricelist') && (await this.prisma.channelPricelist.findUnique({ where: { effectiveFrom: dateFromIso(dto.pricelistEffectiveFrom) } }))) {
       throw new ConflictException(`There is already a pricelist from ${dto.pricelistEffectiveFrom}. Pick another date, or delete that pricelist first.`);
     }
@@ -579,7 +687,7 @@ export class MasterImportService implements OnModuleInit {
     if (lists.includes('customers')) {
       const effectiveFrom = dateFromIso(dto.customersEffectiveFrom);
       const fresh = of('customers', 'NEW').map((s) => ({ id: randomUUID(), key: s.key, r: s.record as CustomerRecord }));
-      await chunks(fresh, (part) => tx.customerAccount.createMany({ data: part.map(({ id, key, r }) => ({ id, name: r.name, nameKey: key, customerNo: r.customerNo, sinceYear: r.sinceYear })) }));
+      await chunks(fresh, (part) => tx.customerAccount.createMany({ data: part.map(({ id, key, r }) => ({ id, name: r.name, nameKey: key, customerNo: r.customerNo, sinceYear: r.sinceYear, active: r.active ?? true })) }));
       await chunks(fresh, (part) =>
         tx.customerAccountVersion.createMany({ data: part.map(({ id, r }) => ({ customerId: id, effectiveFrom, ...assignmentOf(r), batchId, createdById: user.id })) }),
       );
@@ -590,7 +698,7 @@ export class MasterImportService implements OnModuleInit {
         for (const s of changed) {
           const r = s.record as CustomerRecord;
           const id = accounts.get(s.key)!;
-          await tx.customerAccount.update({ where: { id }, data: { name: r.name, customerNo: r.customerNo, sinceYear: r.sinceYear } });
+          await tx.customerAccount.update({ where: { id }, data: { name: r.name, customerNo: r.customerNo, sinceYear: r.sinceYear, ...(r.active !== undefined ? { active: r.active } : {}) } });
           const v = current.get(id);
           const before = { channel: v?.channel ?? null, asCode: v?.asCode ?? '', ssCode: v?.ssCode ?? '', smCode: v?.smCode ?? '', structure: v?.structure ?? null, commissionType: v?.commissionType ?? null, withTp: v?.withTp ?? false };
           if (!fieldChanges(before, assignmentOf(r), CUSTOMER_FIELDS).length) continue;
@@ -603,6 +711,16 @@ export class MasterImportService implements OnModuleInit {
       }
       added.customers = fresh.length;
       updated.customers = changed.length;
+    }
+
+    if (lists.includes('salesmen')) {
+      const fresh = of('salesmen', 'NEW');
+      const changed = of('salesmen', 'UPDATED');
+      const data = (r: ErpSalesmanRecord) => ({ asName: r.asName, ssName: r.ssName, smName: r.smName, active: r.active, batchId });
+      await chunks(fresh, (part) => tx.erpSalesman.createMany({ data: part.map((s) => ({ code: (s.record as ErpSalesmanRecord).code, ...data(s.record as ErpSalesmanRecord) })) }));
+      for (const s of changed) await tx.erpSalesman.update({ where: { code: (s.record as ErpSalesmanRecord).code }, data: data(s.record as ErpSalesmanRecord) });
+      added.salesmen = fresh.length;
+      updated.salesmen = changed.length;
     }
 
     if (lists.includes('pricelist')) {
@@ -701,6 +819,7 @@ export class MasterImportService implements OnModuleInit {
         const pricelists = committed ? (await tx.channelPricelist.deleteMany({ where: { batchId: id } })).count : 0;
         const tpf = committed ? (await tx.tpfAgreement.deleteMany({ where: { batchId: id } })).count : 0;
         const sc = committed ? (await tx.specialCommission.deleteMany({ where: { batchId: id } })).count : 0;
+        const salesmen = committed ? (await tx.erpSalesman.deleteMany({ where: { batchId: id } })).count : 0;
         let people = 0;
         if (committed && b.masterMeta && newPeople.length) {
           const commit = (b.masterMeta as { commit?: { lists?: string[] } }).commit;
@@ -725,13 +844,51 @@ export class MasterImportService implements OnModuleInit {
         }
         const peopleKept = committed && (b.masterMeta as { commit?: { lists?: string[] } } | null)?.commit?.lists?.includes('people') ? newPeople.length - people : 0;
         await tx.importBatch.delete({ where: { id } });
-        return { customerVersions, customers, pricelists, tpf, sc, people, peopleKept };
+        return { customerVersions, customers, pricelists, tpf, sc, salesmen, people, peopleKept };
       },
       { timeout: 120_000 },
     );
     await unlink(b.storedPath).catch(() => {});
     await this.audit.log({ userId: user.id, action: 'masterdata.delete', entity: 'ImportBatch', entityId: id, before: { fileName: b.fileName, status: b.status }, after: result });
     return result;
+  }
+
+  /** Reads an uncommitted upload again, e.g. after linking ERIC6 salesman names to agent codes. */
+  async reread(id: string, user: RequestUser): Promise<MasterImportView> {
+    const b = await this.prisma.importBatch.findUnique({ where: { id } });
+    if (!b || b.type !== 'MASTER_DATA') throw new NotFoundException();
+    if (b.status !== 'VALIDATED' && b.status !== 'FAILED') throw new ConflictException(`This upload is ${b.status}; only a read, uncommitted upload can be read again`);
+    await this.prisma.importBatch.update({ where: { id }, data: { status: 'UPLOADED' } });
+    await this.jobs.send(QUEUES.MASTER_VALIDATE, { batchId: id });
+    await this.audit.log({ userId: user.id, action: 'masterdata.reread', entity: 'ImportBatch', entityId: id });
+    return this.view(id);
+  }
+
+  async erpNames(): Promise<ErpAgentNameView[]> {
+    const rows = await this.prisma.erpAgentName.findMany({ orderBy: { name: 'asc' } });
+    return rows.map((r) => ({ name: r.name, agentCode: r.agentCode, updatedAt: r.updatedAt.toISOString() }));
+  }
+
+  /** Links ERIC6 salesman names to agent codes (in-house names need none). */
+  async saveErpNames(dto: SaveErpNamesDto, user: RequestUser) {
+    const names = dto.names.map((n) => ({ name: erpNameKey(n.name), agentCode: n.agentCode })).filter((n) => n.name && !isErpInHouse(n.name));
+    const before = await this.prisma.erpAgentName.findMany({ where: { name: { in: names.map((n) => n.name) } } });
+    const was = new Map(before.map((b) => [b.name, b.agentCode]));
+    const changed = names.filter((n) => was.get(n.name) !== n.agentCode);
+    await this.prisma.$transaction(
+      changed.map((n) => this.prisma.erpAgentName.upsert({ where: { name: n.name }, update: { agentCode: n.agentCode, updatedById: user.id }, create: { ...n, updatedById: user.id } })),
+    );
+    if (changed.length) {
+      await this.audit.log({
+        userId: user.id,
+        action: 'masterdata.erpNames',
+        entity: 'ErpAgentName',
+        entityId: null,
+        before: Object.fromEntries(changed.map((n) => [n.name, was.get(n.name) ?? null])),
+        after: Object.fromEntries(changed.map((n) => [n.name, n.agentCode])),
+      });
+    }
+    return { saved: changed.length };
   }
 
   async discard(id: string, user: RequestUser) {
@@ -751,6 +908,8 @@ export interface MasterDeleteResult {
   pricelists: number;
   tpf: number;
   sc: number;
+  /** ERIC6 salesman teams it saved (or last changed). */
+  salesmen: number;
   people: number;
   /** People the upload added that were kept: linked to a sign-in or used by other records. */
   peopleKept: number;
@@ -789,6 +948,24 @@ export class MasterImportController {
   @RequirePermission('masterdata:write')
   commit(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(CommitMasterDataDto)) dto: CommitMasterDataDto, @CurrentUser() u: RequestUser) {
     return this.svc.commit(id, dto, u);
+  }
+
+  @Post('imports/:id/reread')
+  @RequirePermission('masterdata:write')
+  reread(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+    return this.svc.reread(id, u);
+  }
+
+  @Get('erp-names')
+  @RequirePermission('masterdata:read')
+  erpNames() {
+    return this.svc.erpNames();
+  }
+
+  @Put('erp-names')
+  @RequirePermission('masterdata:write')
+  saveErpNames(@Body(new ZodPipe(SaveErpNamesDto)) dto: SaveErpNamesDto, @CurrentUser() u: RequestUser) {
+    return this.svc.saveErpNames(dto, u);
   }
 
   @Post('imports/:id/discard')

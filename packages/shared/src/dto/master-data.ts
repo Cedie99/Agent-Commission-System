@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CHANNELS, COMMISSION_TYPES, SALES_STRUCTURES, TP_TYPES, type Channel, type CommissionType, type SalesStructure, type TpType } from '../enums';
+import type { ErpNameUse } from '../erp-masters';
 import { MASTER_LISTS, type MasterChange, type MasterList } from '../master-data';
 import { isDecimalString } from '../money';
 import { zIsoDate } from '../zod';
@@ -48,6 +49,16 @@ export interface MasterImportView {
   /** Agent codes the file uses (AS / SS / SM, TP and SC codenames) that match no person's code or alias. */
   unknownAgentCodes: { code: string; uses: number }[];
   commit: MasterImportCommit | null;
+  /**
+   * Lines of the workbook's Commission Computation sheet carrying Finance's per-line inputs (TPF NO., SC CODE…),
+   * importable on the Commission worksheet; null when the sheet wasn't in the file (or the upload predates this).
+   */
+  financeInputRows: number | null;
+  /**
+   * ERIC6 Customer Master uploads: the salesman names its customers' teams use (in-house excluded), with the agent
+   * code saved for each. Customers can't be committed while one has no code. null for other uploads.
+   */
+  erpNames: ErpNameUse[] | null;
 }
 
 export const MasterRowsQuery = z.object({
@@ -285,3 +296,25 @@ export const ListQuery = z.object({
   pageSize: z.coerce.number().int().min(1).max(500).default(100),
 });
 export type ListQuery = z.infer<typeof ListQuery>;
+
+// ───────────── ERIC6 salesman names → agent codes ─────────────
+
+/** Links ERIC6 salesman names (as in Employee Master team records) to the agent codes they are paid under. */
+export const SaveErpNamesDto = z.object({
+  names: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(120),
+        agentCode: zCode,
+      }),
+    )
+    .min(1)
+    .max(2000),
+});
+export type SaveErpNamesDto = z.infer<typeof SaveErpNamesDto>;
+
+export interface ErpAgentNameView {
+  name: string;
+  agentCode: string;
+  updatedAt: string;
+}

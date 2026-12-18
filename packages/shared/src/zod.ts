@@ -43,6 +43,12 @@ export function cellToIsoDate(v: unknown): string | null {
   if (ISO_RE.test(s)) return isValidIsoDate(s) ? s : null;
   const isoWithTime = /^(\d{4}-\d{2}-\d{2})[T ]/.exec(s);
   if (isoWithTime?.[1] && isValidIsoDate(isoWithTime[1])) return isoWithTime[1];
+  // ERIC6's Sales Register (CU010) writes 2026/12/10: year first, so never ambiguous.
+  const ymd = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(s);
+  if (ymd) {
+    const iso = `${ymd[1]}-${ymd[2]!.padStart(2, '0')}-${ymd[3]!.padStart(2, '0')}`;
+    return isValidIsoDate(iso) ? iso : null;
+  }
   const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
   if (us) {
     const iso = `${us[3]}-${us[1]!.padStart(2, '0')}-${us[2]!.padStart(2, '0')}`;

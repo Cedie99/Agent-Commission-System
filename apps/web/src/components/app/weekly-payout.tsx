@@ -407,7 +407,7 @@ function WeekLines({ view: v, code, onClose }: { view: WeeklyView; code: string;
         );
       },
     },
-    { header: 'Liters', accessorKey: 'liters', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.liters} /> },
+    { header: 'Volume', accessorKey: 'liters', meta: { numeric: true }, cell: ({ row }) => <Qty value={row.original.liters} /> },
     { header: 'AS commission', id: 'amount', meta: { numeric: true }, cell: ({ row }) => <Peso value={asOf(row.original)} className="font-semibold" /> },
     {
       header: 'Status',

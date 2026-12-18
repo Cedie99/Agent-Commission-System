@@ -16,10 +16,11 @@ import {
   COMMISSION_TERM_LABELS,
   D,
   reportSheetName,
-  ROLE_COMPONENTS,
   salesStructureLabel,
-  sum,
-  type ComponentAmounts,
+  type FinanceColumnKind,
+  type FinanceSheetRow,
+  financeSheetColumns,
+  financeSheetTotals,
   type WorksheetLine,
   type WorksheetPayeeRole,
   type WorksheetPayout,
@@ -77,7 +78,7 @@ export function payeeLines(v: WorksheetView, p: PayeeKey): { line: WorksheetLine
   });
 }
 
-type Kind = 'text' | 'date' | 'money' | 'liters' | 'count';
+type Kind = 'text' | 'date' | 'money' | 'liters' | 'count' | 'rate' | 'pct';
 interface Column<T> {
   header: string;
   width: number;
@@ -90,10 +91,12 @@ const cell = (kind: Kind, v: string | number | null): ExcelJS.CellValue => {
   if (v === null || v === '') return null;
   // A date column can hold a label (the "Total" row).
   if (kind === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? dateFromIso(String(v)) : v;
-  if (kind === 'money' || kind === 'liters') return excelNumber(String(v));
+  if (kind === 'money' || kind === 'liters' || kind === 'rate') return excelNumber(String(v));
+  // A percentage arrives as "40" (Finance's 40%).
+  if (kind === 'pct') return excelNumber(D(String(v)).div(100).toFixed());
   return v;
 };
-const FORMATS: Partial<Record<Kind, string>> = { date: DATE, money: ACCOUNTING, liters: LITERS };
+const FORMATS: Partial<Record<Kind, string>> = { date: DATE, money: ACCOUNTING, liters: LITERS, rate: '0.000', pct: '0%' };
 
 /** A sheet: optional title lines (bold, the first larger), then the table with its header frozen and filtered. */
 function addSheet<T>(wb: ExcelJS.Workbook, name: string, columns: Column<T>[], rows: readonly T[], title: readonly string[] = []): ExcelJS.Worksheet {
@@ -190,39 +193,35 @@ export async function worksheetWorkbook(v: WorksheetView, preparedBy?: string): 
 const sheetName = (name: string) => name.replace(/[\\/?*[\]:]/g, '-').replace(/^'+|'+$/g, '').slice(0, 31);
 
 /** One agent code's lines and total for the month (its lines panel → Excel). */
+/**
+ * One agent code's file: Finance's per-agent sheet, column for column (financeSheetColumns: INVOICE REFERENCE …
+ * TOTAL OVERRIDE COMMI), then the collection date and term in place of COLLECTION PERIOD (actual days stay out of
+ * files), and a TOTAL row.
+ */
 export async function agentWorkbook(v: WorksheetView, p: PayeeKey, preparedBy?: string): Promise<Buffer> {
-  type Row = { line: WorksheetLine | null; liters: string; totalSales: string; components: ComponentAmounts; amount: string };
-  const lines = payeeLines(v, p);
-  const rows: Row[] = [
-    ...lines.map(({ line, payout }) => ({ line, liters: line.liters, totalSales: line.totalSales, components: payout.components, amount: payout.amount })),
-    {
-      line: null,
-      liters: sum(lines.map((l) => D(l.line.liters))).toFixed(),
-      totalSales: sum(lines.map((l) => D(l.line.totalSales))).toFixed(2),
-      components: Object.fromEntries(ROLE_COMPONENTS[p.role].map((c) => [c, sum(lines.map((l) => D(l.payout.components[c] ?? '0'))).toFixed(2)])),
-      amount: sum(lines.map((l) => D(l.payout.amount))).toFixed(2),
-    },
-  ];
+  type Row = FinanceSheetRow | null; // null: the TOTAL row
+  const lines: FinanceSheetRow[] = payeeLines(v, p).map(({ line, payout }) => ({ line, amount: payout.amount, components: payout.components }));
+  const fin = financeSheetColumns(p.role, lines, { confidential: false });
+  const totals = financeSheetTotals(fin, lines);
+  const KIND: Record<FinanceColumnKind, Kind> = { text: 'text', qty: 'liters', money: 'money', rate: 'rate', pct: 'pct', int: 'count' };
+  const WIDTH: Record<string, number> = { invoice: 15, customer: 36, channel: 8, product: 36 };
   const wb = new ExcelJS.Workbook();
   const ws = addSheet<Row>(
     wb,
     sheetName(`${p.code} (${p.role})`),
     [
-      { header: 'Collected', width: 11, kind: 'date', value: (r) => r.line?.collectionDate ?? 'Total' },
-      { header: 'OR no.', width: 14, kind: 'text', value: (r) => r.line?.orNo ?? null },
-      { header: 'Invoice date', width: 11, kind: 'date', value: (r) => r.line?.invoiceDate ?? null },
-      { header: 'Invoice no.', width: 15, kind: 'text', value: (r) => r.line?.invoiceNo ?? null },
-      { header: 'Customer', width: 40, kind: 'text', value: (r) => r.line?.customerName ?? null },
-      { header: 'Item', width: 12, kind: 'text', value: (r) => r.line?.itemNumber ?? null },
-      { header: 'Description', width: 40, kind: 'text', value: (r) => r.line?.itemDescription ?? null },
-      { header: 'Liters', width: 11, kind: 'liters', value: (r) => r.liters },
-      { header: 'Total sales', width: 14, kind: 'money', value: (r) => r.totalSales },
-      { header: 'Term', width: 11, kind: 'text', value: (r) => (r.line ? COMMISSION_TERM_LABELS[r.line.term] : null) },
-      { header: 'Channel', width: 8, kind: 'text', value: (r) => r.line?.channel ?? null },
-      ...ROLE_COMPONENTS[p.role].map((c): Column<Row> => ({ header: COMMISSION_COMPONENT_LABELS[c], width: 15, kind: 'money', value: (r) => r.components[c] ?? null })),
-      { header: 'Commission', width: 15, kind: 'money', value: (r) => r.amount },
+      ...fin.map(
+        (c, i): Column<Row> => ({
+          header: c.title,
+          width: WIDTH[c.key] ?? 14,
+          kind: KIND[c.kind],
+          value: (r) => (r ? c.value(r) : i === 0 ? 'TOTAL' : totals[c.key]),
+        }),
+      ),
+      { header: 'COLLECTION DATE', width: 12, kind: 'date', value: (r) => r?.line.collectionDate ?? null },
+      { header: 'TERMS', width: 11, kind: 'text', value: (r) => (r ? COMMISSION_TERM_LABELS[r.line.term] : null) },
     ],
-    rows,
+    [...lines, null],
     [`COMMISSION ${reportSheetName(v.month ?? '')}`, `${withName(v.agentNames, p.code)} · ${ROLE_LABELS[p.role]} (${p.role})`],
   );
   ws.lastRow!.font = { ...FONT, bold: true };

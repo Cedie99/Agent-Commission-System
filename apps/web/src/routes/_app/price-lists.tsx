@@ -68,7 +68,7 @@ function ImportPriceList() {
         <CardContent className="grid gap-4 md:grid-cols-[1fr_280px]">
           <div className="flex flex-col gap-2 text-xs text-muted-foreground">
             <p>
-              Upload the <b className="text-foreground">Price List Item</b> export from ERIC6 (.xlsm, .xlsx or .csv). Each row is one price: a price list, an item, a unit (U/M) and the date the price
+              Upload the <b className="text-foreground">Price List Item</b> export from ERIC6 (.xlsm, .xlsx, .xls or .csv). Each row is one price: a price list, an item, a unit (U/M) and the date the price
               starts.
             </p>
             <ul className="list-disc space-y-1 pl-4">
@@ -83,7 +83,7 @@ function ImportPriceList() {
           </div>
           <div className="flex flex-col gap-3">
             <Field label="File">
-              <input ref={fileRef} type="file" accept=".xlsm,.xlsx,.csv" className={fileInputClass} />
+              <input ref={fileRef} type="file" accept=".xlsm,.xlsx,.xls,.csv" className={fileInputClass} />
             </Field>
             {upload.error && <Alert>{upload.error.message}</Alert>}
             <Button onClick={() => upload.mutate()} disabled={!canWrite || upload.isPending}>

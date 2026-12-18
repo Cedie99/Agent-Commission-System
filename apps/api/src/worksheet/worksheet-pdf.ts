@@ -17,6 +17,10 @@ import {
   ROLE_COMPONENTS,
   sum,
   type CommissionComponent,
+  type FinanceColumn,
+  type FinanceSheetRow,
+  financeSheetColumns,
+  financeSheetTotals,
   type WorksheetLine,
   type WorksheetView,
 } from '@ocs/shared';
@@ -28,6 +32,10 @@ const SHORT: Record<CommissionComponent, string> = { VOLUME: 'Volume', PRICE: 'P
 /** 1,234.50; zero and blank as "-". */
 export const amount = (v: string | null | undefined) => (v == null || D(v).isZero() ? '-' : formatDecimal(v, 2));
 /** '2026-06-21' → '06-21-26' (Finance's date format). */
+/** A cell of Finance's sheet: "-" for nothing, as Finance's. */
+const finCell = (c: FinanceColumn, v: string | null): string =>
+  c.kind === 'text' ? (v ?? '') : v === null ? '' : c.kind === 'pct' ? `${v}%` : c.kind === 'int' ? v : c.kind === 'rate' ? formatDecimal(v, 3) : c.kind === 'qty' ? formatDecimal(v, 2) : amount(v);
+
 export const shortDate = (iso: string) => `${iso.slice(5, 7)}-${iso.slice(8, 10)}-${iso.slice(2, 4)}`;
 /** Manila time, as Finance reads it, wherever the server runs. */
 export const prepared = (at: Date) => new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' }).format(at);
@@ -115,6 +123,9 @@ export function agentPdfDefinition(v: WorksheetView, p: PayeeKey, { by, at = new
   const comps = ROLE_COMPONENTS[p.role];
   const compTotal = (c: CommissionComponent) => sum(lines.map((l) => D(l.payout.components[c] ?? '0'))).toFixed(2);
   const total = sum(lines.map((l) => D(l.payout.amount))).toFixed(2);
+  const finRows: FinanceSheetRow[] = lines.map(({ line, payout }) => ({ line, amount: payout.amount, components: payout.components }));
+  const fin = financeSheetColumns(p.role, finRows, { confidential: false });
+  const finTotals = financeSheetTotals(fin, finRows);
   const content: PdfContent[] = [
     { text: `Commission · ${withName(v.agentNames, p.code)}`, style: 'title' },
     { text: `${ROLE_LABELS[p.role]} (${p.role}) · ${month}`, style: 'sub' },
@@ -129,37 +140,14 @@ export function agentPdfDefinition(v: WorksheetView, p: PayeeKey, { by, at = new
       { width: '*', text: '' },
     ]),
     { text: 'Lines', style: 'h2' },
-    pdfTable({
-      headers: ['Collected', 'OR no.', 'Invoice date', 'Invoice no.', 'Customer', 'Item', 'Liters', 'Total sales', 'Term', ...comps.map((c) => SHORT[c]), 'Commission'],
-      widths: [34, 50, 42, 52, '*', 40, 42, 52, 34, ...comps.map(() => 48), 54],
-      numeric: [6, 7, ...comps.map((_, i) => i + 9), comps.length + 9],
-      rows: lines.map(({ line: l, payout }) => [
-        shortDate(l.collectionDate),
-        l.orNo,
-        shortDate(l.invoiceDate),
-        l.invoiceNo,
-        l.customerName,
-        l.itemNumber,
-        formatDecimal(l.liters, 2),
-        formatDecimal(l.totalSales, 2),
-        COMMISSION_TERM_LABELS[l.term],
-        ...comps.map((c) => amount(payout.components[c])),
-        amount(payout.amount),
-      ]),
-      total: [
-        'Total',
-        '',
-        '',
-        '',
-        '',
-        '',
-        formatDecimal(sum(lines.map((l) => D(l.line.liters))), 2),
-        formatDecimal(sum(lines.map((l) => D(l.line.totalSales))), 2),
-        '',
-        ...comps.map((c) => amount(compTotal(c))),
-        amount(total),
-      ],
-    }),
+    // Finance's per-agent sheet (financeSheetColumns), then the term in place of COLLECTION PERIOD (actual days stay out).
+    { ...(pdfTable({
+      headers: [...fin.map((c) => c.title), 'TERMS'],
+      widths: [...fin.map((c) => (c.key === 'customer' || c.key === 'product' ? '*' : c.key === 'invoice' ? 50 : c.key === 'channel' ? 22 : 34)), 30],
+      numeric: fin.flatMap((c, i) => (c.kind === 'text' ? [] : [i])),
+      rows: finRows.map((r) => [...fin.map((c) => finCell(c, c.value(r))), COMMISSION_TERM_LABELS[r.line.term]]),
+      total: [...fin.map((c, i) => (i === 0 ? 'TOTAL' : finCell(c, finTotals[c.key] ?? null))), ''],
+    }) as Record<string, unknown>), fontSize: 6 },
     signatures(by),
   ];
   return pdfDocument({ title: `Commission ${p.code} ${month}`, footer: `${withName(v.agentNames, p.code)} (${p.role}) · ${month}`, content });

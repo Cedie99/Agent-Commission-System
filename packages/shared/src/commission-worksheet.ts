@@ -3,8 +3,9 @@
  * report (one worksheet line per report line) and the commission master data. Every step below follows a
  * formula of that sheet (column letters in brackets), traced from Finance's workbook on 2026-12-02.
  *
- *  - Customer [F–M]: channel, AS / SS / SM, sales structure and comm type from the customer's version in force
- *    on the invoice date. The structure's commission code [M] says who is paid: P&V (the AS), SASI and/or
+ *  - Customer [F–M]: channel and comm type from the customer's version in force on the invoice date; AS / SS / SM
+ *    and the sales structure from the salesman team on the invoice (the team at the time of the sale, `saleTeam`),
+ *    else the customer's. The structure's commission code [M] says who is paid: P&V (the AS), SASI and/or
  *    AMSI (the SS, and the SM for AMSI). Comm type SPECIAL pays only TP and SC.
  *  - Term [AL–AM]: days from invoice to collection (the line's OR/CR date). Before the invoice date is
  *    PREPAID; otherwise the first term whose day limit + grace covers it, else beyond 120 days.
@@ -30,11 +31,13 @@
  * CONFIDENTIAL: `actualDays` reveals the grace period. Only Finance and Admin may see a worksheet.
  */
 import { z } from 'zod';
-import { DISCOUNT_KEYS, type CommissionCode, type CommissionRules, type CommissionTerm, type DiscountKey } from './commission-rules';
-import type { Channel, CommissionType, SalesStructure, TermBucket } from './enums';
+import { DISCOUNT_KEYS, SRP_INVOICE_LIST, SRP_SO_PRICE, type CommissionCode, type CommissionRules, type CommissionTerm, type DiscountKey } from './commission-rules';
+import type { Channel, CommissionType, SalesStructure, TermBucket, TpType } from './enums';
+import { nameKey } from './master-data';
 import { officialOf } from './collection-report';
 import { D, isDecimalString, roundMoney, sum, ZERO, type Decimal } from './money';
 import type { PaidBy, PayoutBatch, WorksheetLineRegister } from './commission-payouts';
+import type { SalesOrderPrice } from './sales-orders';
 
 /** One report line, as the worksheet reads it. */
 export interface WorksheetLineInput {
@@ -67,6 +70,13 @@ export interface WorksheetLineInput {
   carriedFrom?: string | null;
   /** Finance confirmed this isn't the invoice line a "possibly paid before" share was paid on: pay it. */
   paidBeforeCleared?: boolean;
+  /** TPF nos. the app suggests for a line without one (tpfSuggestions); Finance confirms them. */
+  tpfSuggested?: string[];
+  /**
+   * The Sales Order the invoice was billed from (Sales Register upload, sales-orders.ts): its no. and order date, or why
+   * it wasn't found. Absent = not looked up. The SRP is looked up on the order date when the rules say so (`srpDate`).
+   */
+  salesOrder?: { soNo: string; orderDate: string; price?: SalesOrderPrice } | { notFound: string } | null;
 }
 
 /** Per-line overrides Finance sets on the worksheet. null / absent = automatic. */
@@ -83,7 +93,10 @@ export interface WorksheetOverrides {
   cmDeduction?: string | null;
 }
 
-/** The customer's version in force on the invoice date. */
+/**
+ * The customer's version in force on the invoice date: channel and comm type; AS / SS / SM and structure from the
+ * sale's own salesman team (`saleTeam`, the deposit report's Salesman column) unless that column is blank.
+ */
 export interface WorksheetCustomer {
   channel: Channel | null;
   asCode: string;
@@ -91,6 +104,10 @@ export interface WorksheetCustomer {
   smCode: string;
   structure: SalesStructure | null;
   commissionType: CommissionType | null;
+  /** Where AS / SS / SM came from: the invoice's Salesman column (the team at the time of the sale) or the customer's team. */
+  teamFrom?: 'SALE' | 'CUSTOMER';
+  /** Salesman names on the invoice with no agent code yet: the line is held. */
+  unlinkedSalesmen?: string[];
 }
 
 /** From the confidential engine settings. */
@@ -118,8 +135,21 @@ export interface WorksheetContext {
   terms: WorksheetTerms;
   /** null: the customer isn't in the Customer List. */
   customer: WorksheetCustomer | null;
-  /** SRP per liter per channel from the pricelist in force; null: the product isn't in it. */
+  /** SRP per liter per channel from the pricelist in force on the SRP date; null: the product isn't in it. */
   srpPerLiter: Record<Channel, string | null> | null;
+  /**
+   * The product's price per liter in ERIC6 price lists in force on the SRP date (`srpLookupDate`), by the end of the list name
+   * ("DISTRIBUTOR" → PLATINUM DISTRIBUTOR's price). Used for a channel whose rules say so (`srpFromErpList`).
+   */
+  erpSrp?: Record<string, { perLiter: string; list: string; from: string }>;
+  /** The product's price per liter in the list the invoice was billed on (`invoiceListNames`), on the SRP date. */
+  invoiceListSrp?: { perLiter: string; list: string; from: string } | null;
+  /**
+   * The similar Platinum / Comet item Sales Support named for this product (`srp-references.ts`), in force on the SRP
+   * date, with its ERIC6 brand list prices per liter for the line's packaging, by list suffix like `erpSrp`. Used when
+   * the product itself has no price in the channel's ERIC6 list.
+   */
+  similarItem?: { itemNumber: string; description: string | null; from: string; erpSrp: Record<string, { perLiter: string; list: string; from: string }> } | null;
   /** The line's TPF / SC; null when the code Finance picked isn't in the listing (ignored when none was picked). */
   tpf: WorksheetTpf | null;
   sc: WorksheetSc | null;
@@ -129,12 +159,14 @@ export const WORKSHEET_EXCEPTIONS = {
   CUSTOMER_NOT_IN_LIST: 'Customer not in the Customer List',
   CUSTOMER_INCOMPLETE: 'Customer has no valid channel, sales structure or comm type',
   MISSING_VOLUME: 'No liters (the packaging isn’t recognised)',
-  MISSING_PRICELIST_PRICE: 'No SRP for this product and channel in the pricelist',
+  MISSING_PRICELIST_PRICE: 'No SRP for this product and channel',
   UNDEFINED_RATE: 'No rate in the commission rules',
   UNKNOWN_TPF: 'TPF no. not in the TPF Listing, inactive or without an amount',
   UNKNOWN_SC: 'SC code not in the Special Comm Listing, inactive or without an amount',
   MISSING_PAYEE: 'Commission with no agent code to pay it to',
   CM_WHOLE_SALE: 'The credit memo deduction is the whole sale or more: exclude the line on the deposit report instead',
+  MISSING_SO_DATE: 'No SO date for the SRP (upload the Sales Register that has the invoice, or type the SRP)',
+  SALESMAN_NOT_LINKED: 'A salesman on the invoice has no agent code (link the name to one)',
 } as const;
 export type WorksheetExceptionCode = keyof typeof WORKSHEET_EXCEPTIONS;
 
@@ -190,6 +222,8 @@ export interface WorksheetLine extends WorksheetLineInput {
   asCode: string | null;
   ssCode: string | null;
   smCode: string | null;
+  /** Where AS / SS / SM came from: the invoice's Salesman column (SALE, the team at the time of the sale) or the customer's team. */
+  teamFrom: 'SALE' | 'CUSTOMER' | null;
   /** CONFIDENTIAL (reveals the grace period). */
   actualDays: number;
   term: CommissionTerm;
@@ -204,6 +238,16 @@ export interface WorksheetLine extends WorksheetLineInput {
   cmDeduction: string | null;
   sellingPricePerLiter: string | null;
   srpPerLiter: string | null;
+  /** The date the SRP was looked up on (the SO date or the invoice date: rules `srpDate`); null when there is none. */
+  srpDate: string | null;
+  /** Where the SRP came from: Finance's typed SRP, an ERIC6 price list (its name and date), or the channel pricelist. */
+  srpSource:
+    | { kind: 'TYPED' }
+    /** `similarTo`: the price is the similar item's (Sales Support's SRP reference), the product having none. */
+    | { kind: 'ERIC6'; list: string; from: string; similarTo?: { itemNumber: string; description: string | null } }
+    | { kind: 'SO'; soNo: string; from: string; unitPrice: string; litersPerUnit: string; litersFrom: 'SO' | 'PACKAGING' }
+    | { kind: 'PRICELIST' }
+    | null;
   creditApproved: boolean;
   discounts: Record<DiscountKey, boolean>;
   discountAmount: string | null;
@@ -254,6 +298,39 @@ export function commissionTermFor(days: number, terms: WorksheetTerms): Commissi
   return 'D120_PLUS';
 }
 
+/** A TP agreement, as tpfSuggestions needs it. */
+export interface TpfForSuggestion {
+  tpfNo: string;
+  type: TpType | null;
+  /** nameKey of the customer it is for. */
+  customerKey: string | null;
+  invoiceNo: string | null;
+  active: boolean;
+}
+
+/**
+ * The TPF nos. the app suggests for a line without one: an active TPF written for its invoice first, then its
+ * customer's active RECURRING TPFs. Finance confirms them (a recurring TPF doesn't apply to every line: question 75).
+ */
+export function tpfSuggestions(line: Pick<WorksheetLineInput, 'customerName' | 'invoiceNo' | 'tpfNo'>, tpfs: readonly TpfForSuggestion[]): string[] {
+  if (line.tpfNo?.trim()) return [];
+  const inv = line.invoiceNo.trim().toUpperCase();
+  const cust = nameKey(line.customerName);
+  const live = tpfs.filter((t) => t.active);
+  const forInvoice = live.filter((t) => t.invoiceNo?.trim().toUpperCase() === inv);
+  const recurring = live.filter((t) => t.type === 'RECURRING' && t.customerKey === cust && !forInvoice.includes(t));
+  return [...forInvoice, ...recurring].map((t) => t.tpfNo);
+}
+
+/**
+ * The date a line's SRP is looked up on (rules `srpDate`): the order date of its Sales Order, or the invoice date.
+ * null: the rules want the SO date and the line's SO wasn't found.
+ */
+export function srpLookupDate(line: Pick<WorksheetLineInput, 'invoiceDate' | 'salesOrder'>, rules: Pick<CommissionRules, 'srpDate'>): string | null {
+  if (rules.srpDate === 'INVOICE_DATE') return line.invoiceDate;
+  return line.salesOrder && 'orderDate' in line.salesOrder ? line.salesOrder.orderDate : null;
+}
+
 /** DR ONLY: every invoice whose number doesn't start with "O" (Finance, 2026-12-02). */
 export const drOnlyApplies = (invoiceNo: string) => !invoiceNo.trim().toUpperCase().startsWith('O');
 
@@ -264,7 +341,11 @@ const money = (d: Decimal) => roundMoney(d).toFixed(2);
 const maxD = (a: Decimal, b: Decimal) => (a.gte(b) ? a : b);
 
 export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetContext): WorksheetLine {
-  const { rules, customer } = ctx;
+  const { rules } = ctx;
+  // IH / IH / SM customer of an SM who also takes the SS share (rules inHouseSmTakesSs): computed as IH / SM / SM.
+  const smTakesSs =
+    ctx.customer?.structure === 'IH_IH_SM' && !!ctx.customer.smCode && rules.inHouseSmTakesSs.includes(ctx.customer.smCode.trim().toUpperCase());
+  const customer = smTakesSs ? { ...ctx.customer!, ssCode: ctx.customer!.smCode, structure: 'IH_SS_SM' as const } : ctx.customer;
   const exceptions: WorksheetLine['exceptions'] = [];
   const raise = (code: WorksheetExceptionCode, detail?: string) => {
     if (!exceptions.some((e) => e.code === code)) exceptions.push({ code, message: detail ? `${WORKSHEET_EXCEPTIONS[code]}: ${detail}` : WORKSHEET_EXCEPTIONS[code] });
@@ -292,7 +373,12 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
   for (const k of DISCOUNT_KEYS) if (typeof ov.discounts?.[k] === 'boolean') discounts[k] = ov.discounts[k]!;
 
   if (!customer) raise('CUSTOMER_NOT_IN_LIST');
-  else if (!customer.channel || !customer.structure || !customer.commissionType) raise('CUSTOMER_INCOMPLETE');
+  else if (customer.unlinkedSalesmen?.length) raise('SALESMAN_NOT_LINKED', customer.unlinkedSalesmen.join(', '));
+  else if (!customer.channel || !customer.structure || !customer.commissionType)
+    raise(
+      'CUSTOMER_INCOMPLETE',
+      customer.teamFrom === 'SALE' && !customer.structure ? `no sales structure fits AS ${customer.asCode} / SS ${customer.ssCode} / SM ${customer.smCode} on the invoice` : undefined,
+    );
   if (!liters.gt(0)) raise('MISSING_VOLUME');
   if (cm && !amount.gt(0)) raise('CM_WHOLE_SALE', `₱${money(cm!)} on ₱${money(gross)}`);
 
@@ -300,14 +386,61 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
   const special = customer?.commissionType === 'SPECIAL';
   const commissionCode: WorksheetLine['commissionCode'] = special ? 'SPECIAL' : customer?.structure ? rules.structures[customer.structure].code : null;
 
-  // SRP and pricing.
-  const srpText = ov.srpPerLiter ?? (channel && ctx.srpPerLiter ? ctx.srpPerLiter[channel] : null);
+  // SRP and pricing, looked up on the SO date (or the invoice date: rules srpDate). No SO date: held, unless Finance typed the SRP.
+  const typedSrp = !!ov.srpPerLiter;
+  const srpDate = srpLookupDate(line, rules);
+  const noSoDate = !!channel && channel !== 'RM' && !typedSrp && srpDate === null;
+  if (noSoDate) raise('MISSING_SO_DATE', line.salesOrder && 'notFound' in line.salesOrder ? line.salesOrder.notFound : `invoice ${line.invoiceNo.trim()}`);
+  const erpList = channel ? rules.srpFromErpList[channel] : null;
+  const fromInvoice = noSoDate ? undefined : (ctx.invoiceListSrp ?? undefined);
+  // SO_PRICE: the unit price on the line's own Sales Order.
+  const so = line.salesOrder && 'soNo' in line.salesOrder ? line.salesOrder : null;
+  const soPrice = erpList === SRP_SO_PRICE && so?.price && 'perLiter' in so.price ? so.price : null;
+  // A brand list channel (DISTRIBUTOR, DEALER, SRP…): the product's own price, else its similar item's (Sales Support).
+  const brandList = !!erpList && erpList !== SRP_SO_PRICE && erpList !== SRP_INVOICE_LIST;
+  const ownErp = brandList && !noSoDate ? ctx.erpSrp?.[erpList!] : undefined;
+  const similar = brandList && !noSoDate && !ownErp ? (ctx.similarItem ?? null) : null;
+  const similarErp = similar?.erpSrp[erpList!];
+  const erp = noSoDate
+    ? undefined
+    : erpList === SRP_SO_PRICE
+      ? soPrice
+        ? { perLiter: soPrice.perLiter, list: '', from: so!.orderDate }
+        : undefined
+      : erpList === SRP_INVOICE_LIST
+        ? fromInvoice
+        : (ownErp ?? similarErp ?? (erpList && rules.srpInvoiceListFallback ? fromInvoice : undefined));
+  const pricelistSrp = !noSoDate && channel && ctx.srpPerLiter ? ctx.srpPerLiter[channel] : null;
+  const onDate = `${srpDate}${rules.srpDate === 'SO_DATE' ? ' (SO date)' : ''}`;
+  const srpText = ov.srpPerLiter ?? erp?.perLiter ?? pricelistSrp;
   const srp = srpText === null ? null : D(srpText);
-  if (channel && channel !== 'RM' && srp === null) raise('MISSING_PRICELIST_PRICE', ctx.srpPerLiter ? `${line.itemNumber}, ${channel}` : `${line.itemNumber} isn’t in the pricelist`);
+  const srpSource: WorksheetLine['srpSource'] = ov.srpPerLiter
+    ? { kind: 'TYPED' }
+    : soPrice
+      ? { kind: 'SO', soNo: so!.soNo, from: so!.orderDate, unitPrice: soPrice.unitPrice, litersPerUnit: soPrice.litersPerUnit, litersFrom: soPrice.litersFrom }
+      : erp
+        ? { kind: 'ERIC6', list: erp.list, from: erp.from, ...(similarErp && erp === similarErp ? { similarTo: { itemNumber: similar!.itemNumber, description: similar!.description } } : {}) }
+        : pricelistSrp !== null
+          ? { kind: 'PRICELIST' }
+          : null;
+  if (channel && channel !== 'RM' && srp === null && !noSoDate)
+    raise(
+      'MISSING_PRICELIST_PRICE',
+      erpList === SRP_SO_PRICE
+        ? `${line.itemNumber}, ${channel}: no SO unit price (${so?.price && 'notFound' in so.price ? so.price.notFound : so?.price && 'noLiters' in so.price ? 'the Sales Register has no Liters for the item' : line.salesOrder && 'notFound' in line.salesOrder ? line.salesOrder.notFound : `invoice ${line.invoiceNo.trim()}`})${ctx.srpPerLiter ? '' : ' and not in the channel pricelist'}`
+        : erpList
+        ? `${line.itemNumber}, ${channel}: no price in ${erpList === SRP_INVOICE_LIST ? 'the invoice’s own price list' : `the ERIC6 … ${erpList} lists${similar ? `, nor for its similar item ${similar.itemNumber} in the line’s kind of package` : ''}${rules.srpInvoiceListFallback ? ' or the invoice’s own list' : ''}`} on ${onDate}${ctx.srpPerLiter ? '' : ' and not in the channel pricelist'}${brandList && !similar ? ' (no similar item: Sales Support can name one on the Similar items page)' : ''}`
+        : ctx.srpPerLiter
+          ? `${line.itemNumber}, ${channel}`
+          : `${line.itemNumber} isn’t in the channel pricelist (${channel} takes its SRP from it: Commission rules → Where the SRP comes from)`,
+    );
   const discountAmount =
     srp && channel !== 'RM' ? sum((Object.keys(discounts) as DiscountKey[]).filter((k) => discounts[k]).map((k) => srp.times(liters).times(D(rules.discounts[k].percent)))) : ZERO;
   const srpLessDiscounts = srp ? srp.times(liters).minus(discountAmount) : null;
-  const pricing: WorksheetLine['pricing'] = channel === 'RM' ? 'NON_STANDARD' : srpLessDiscounts ? (amount.gte(srpLessDiscounts) ? 'STANDARD' : 'NON_STANDARD') : null;
+  // Compared in centavos: a per-liter SRP that repeats (pack price ÷ liters) is stored rounded, so SRP × liters can land
+  // a hair above a sale made at exactly the SRP.
+  const pricing: WorksheetLine['pricing'] =
+    channel === 'RM' ? 'NON_STANDARD' : srpLessDiscounts ? (amount.gte(roundMoney(srpLessDiscounts)) ? 'STANDARD' : 'NON_STANDARD') : null;
   const sellingPricePerLiter = liters.gt(0) ? amount.div(liters) : null;
 
   // TP and SC.
@@ -337,7 +470,8 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
     } else if (pricing !== null) volumeRate = nonStandardRate;
   }
   const volumeAmount = volumeRate ? asLiters.times(volumeRate) : null;
-  const priceExcess = pricing === null ? null : pricing === 'STANDARD' && !ov.noPriceCommission && sellingPricePerLiter && srp ? sellingPricePerLiter.minus(srp) : ZERO;
+  // Price excess only on the rules' priceExcessChannels (END USER). Per liter, rounded to 2 dp (half-up) before × liters × rate, as Finance's sheet does (decided 2026-12-15).
+  const priceExcess = pricing === null ? null : pricing === 'STANDARD' && !!channel && rules.priceExcessChannels.includes(channel) && !ov.noPriceCommission && sellingPricePerLiter && srp ? roundMoney(sellingPricePerLiter.minus(srp)) : ZERO;
   const priceRate = pricing === null ? null : pricing === 'STANDARD' ? D(rules.priceRate[term]) : ZERO;
   const priceAmount = priceExcess && priceRate ? (priceExcess.lt(0) ? ZERO : asLiters.times(priceExcess).times(priceRate)) : null;
   const asTotal = volumeAmount && priceAmount ? volumeAmount.plus(priceAmount) : null;
@@ -371,7 +505,9 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
   ];
   const sasiR = scPicked ? ZERO : roundMoney(sasi);
   const amsiSsR = scPicked ? ZERO : roundMoney(amsiSs);
-  const amsiSmR = scPicked ? ZERO : roundMoney(amsiSm);
+  // The SM who is also the SS gets the SS share only (rules noSmShareWhenSs).
+  const smIsSs = rules.noSmShareWhenSs && !!customer?.smCode?.trim() && !isInHouse(customer.smCode) && customer.smCode.trim().toUpperCase() === customer.ssCode?.trim().toUpperCase();
+  const amsiSmR = scPicked || smIsSs ? ZERO : roundMoney(amsiSm);
   const owed: [WorksheetPayeeRole, string | null | undefined, [CommissionComponent, Decimal][]][] = [
     ['AS', customer?.asCode, asParts],
     ['SS', customer?.ssCode, [['SASI', sasiR], ['AMSI', amsiSsR]]],
@@ -406,6 +542,7 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
     asCode: customer?.asCode ?? null,
     ssCode: customer?.ssCode ?? null,
     smCode: customer?.smCode ?? null,
+    teamFrom: customer?.teamFrom ?? null,
     actualDays,
     term,
     totalSales: amount.toFixed(2),
@@ -413,6 +550,8 @@ export function computeWorksheetLine(line: WorksheetLineInput, ctx: WorksheetCon
     cmDeduction: cm ? money(cm) : null,
     sellingPricePerLiter: sellingPricePerLiter ? str(sellingPricePerLiter) : null,
     srpPerLiter: srp ? str(srp) : null,
+    srpDate: typedSrp ? null : srpDate,
+    srpSource,
     creditApproved,
     discounts,
     discountAmount: srp ? money(discountAmount) : null,
@@ -609,7 +748,15 @@ export interface WorksheetView {
   months: { month: string; lines: number }[];
   month: string | null;
   /** What the worksheet was computed from. */
-  setup: { customers: number; pricelists: number; ruleVersions: number };
+  setup: {
+    customers: number;
+    pricelists: number;
+    ruleVersions: number;
+    /** Saved ERIC6 price list rows (Price Lists page). */
+    erpPrices: number;
+    /** Channels whose SRP comes from an ERIC6 list in the latest rules (`srpFromErpList`). */
+    erpSrpChannels: string[];
+  };
   lines: WorksheetLine[];
   summary: WorksheetSummary;
   /** The payout batches locked from this month, newest first. */
@@ -618,6 +765,8 @@ export interface WorksheetView {
   register: { paidElsewhereLines: number; changedSincePaidLines: number; possiblyPaidLines: number };
   /** Agent code → the name of the person in People with that code or alias (codes matching nobody are left out). */
   agentNames: Record<string, string>;
+  /** Salesman names on this month's invoices with no agent code yet (their lines are held), with how many lines. */
+  unlinkedSalesmen: { name: string; lines: number }[];
   /** Choices for the per-line TPF no. and SC code (active ones). */
   options: {
     tpfs: { tpfNo: string; tpCode: string; amountPerLiter: string | null; type: string | null; customerName: string | null; invoiceNo: string | null }[];

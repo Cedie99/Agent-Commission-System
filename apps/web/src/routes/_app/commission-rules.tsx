@@ -17,6 +17,10 @@ import {
   type CommissionCode,
   type CommissionRules,
   type RuleVersionView,
+  SRP_DATES,
+  SRP_INVOICE_LIST,
+  SRP_SO_PRICE,
+  type SrpDate,
 } from '@ocs/shared';
 import { Button } from '@/components/ui/button';
 import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader, Select, Textarea } from '@/components/ui/primitives';
@@ -30,6 +34,12 @@ export const Route = createFileRoute('/_app/commission-rules')({ component: Rule
 const toPct = (f: string) => D(f).times(D('100')).toFixed();
 const fromPct = (p: string) => (isDecimalString(p.trim()) ? D(p.trim()).div(D('100')).toFixed() : p);
 const isToday = (v: RuleVersionView, all: RuleVersionView[]) => all.find((x) => x.effectiveFrom <= todayIso())?.id === v.id;
+
+/** The ends of ERIC6 brand list names a channel's SRP can come from. */
+const SRP_LISTS = ['DISTRIBUTOR', 'DEALER', 'SRP'] as const;
+const SRP_DATE_LABELS: Record<SrpDate, string> = { SO_DATE: 'SO date (Sales Register)', INVOICE_DATE: 'Invoice date' };
+const srpSourceLabel = (x: string | null) =>
+  x === SRP_INVOICE_LIST ? 'Invoice’s own list' : x === SRP_SO_PRICE ? 'SO unit price' : x ? `ERIC6 … ${x}` : 'Channel pricelist';
 
 function RulesPage() {
   const canWrite = can('masterdata:write');
@@ -176,6 +186,25 @@ function RulesView({ rules, edit }: { rules: CommissionRules; edit?: (r: Commiss
           <RateGrid rows={[['rate', 'Rate']] as const} cols={COMMISSION_TERMS.map((t) => [t, COMMISSION_TERM_LABELS[t]] as const)}>
             {(_r, t) => cell(rules.priceRate[t], (v) => up((r) => void (r.priceRate[t] = v ?? '')), { pct: true })}
           </RateGrid>
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-[13px]">
+            <span className="font-medium">Price excess on</span>
+            {CHANNELS.map((c) => (
+              <label key={c} className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={rules.priceExcessChannels.includes(c)}
+                  disabled={!edit}
+                  onChange={(e) =>
+                    up((r) => void (r.priceExcessChannels = CHANNELS.filter((x) => (x === c ? e.target.checked : r.priceExcessChannels.includes(x)))))
+                  }
+                />
+                {c}
+              </label>
+            ))}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Price excess = selling price per liter − SRP per liter. Lines of the other channels earn volume commission only (decided 2026-12-16: END USER only).
+          </p>
         </CardContent>
       </Card>
       <Card>
@@ -191,6 +220,64 @@ function RulesView({ rules, edit }: { rules: CommissionRules; edit?: (r: Commiss
             <span className="flex items-center gap-2">AMSI to the SM {cell(rules.amsi.sm, (v) => up((r) => void (r.amsi.sm = v ?? '')), { pct: true })}</span>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">{CHANNELS.map((c) => `${c} = ${CHANNEL_LABELS[c]}`).join(' · ')}</p>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>Where the SRP comes from</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <RateGrid rows={[['src', 'SRP']] as const} cols={CHANNELS.map((c) => [c, c] as const)}>
+            {(_r, c) =>
+              edit ? (
+                <Select className="h-7" value={rules.srpFromErpList[c] ?? ''} onChange={(e) => up((r) => void (r.srpFromErpList[c] = e.target.value || null))}>
+                  <option value="">Channel pricelist</option>
+                  {SRP_LISTS.map((x) => (
+                    <option key={x} value={x}>
+                      ERIC6 … {x}
+                    </option>
+                  ))}
+                  <option value={SRP_INVOICE_LIST}>Invoice’s own list</option>
+                  <option value={SRP_SO_PRICE}>SO unit price</option>
+                </Select>
+              ) : (
+                <span className="text-[13px]">{srpSourceLabel(rules.srpFromErpList[c])}</span>
+              )
+            }
+          </RateGrid>
+          <p className="mt-2 text-xs text-muted-foreground">
+            "ERIC6 … DISTRIBUTOR": the product's price in the ERIC6 brand list (PLATINUM DISTRIBUTOR, COMET DISTRIBUTOR…) in force on the SRP date (below), from the Price
+            Lists page, per liter of the unit the line was sold in (its packaging on the deposit report: a BOX of 12X1 ÷ 12 L, a PAIL P18 ÷ 18 L). "Invoice’s own list": the
+            list the invoice was billed on (the deposit report’s Price List, without the DRO / 6% copy prefix), e.g. a private label customer’s own list. Finance's
+            typed SRP on a line always wins.
+          </p>
+          <label className="mt-2 flex items-center gap-2 text-[13px]">
+            <input
+              type="checkbox"
+              checked={rules.srpInvoiceListFallback}
+              disabled={!edit}
+              onChange={(e) => up((r) => void (r.srpInvoiceListFallback = e.target.checked))}
+            />
+            A product not in the channel’s ERIC6 list takes the price in the invoice’s own list (else the channel pricelist, else the line is held)
+          </label>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px]">
+            <span className="font-medium">SRP date</span>
+            {edit ? (
+              <Select className="h-7 w-auto" value={rules.srpDate} onChange={(e) => up((r) => void (r.srpDate = e.target.value as SrpDate))}>
+                {SRP_DATES.map((d) => (
+                  <option key={d} value={d}>
+                    {SRP_DATE_LABELS[d]}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <span>{SRP_DATE_LABELS[rules.srpDate]}</span>
+            )}
+            <span className="text-xs text-muted-foreground">
+              Every SRP above is the price in force on this date. SO date: from the Sales Register upload (Sales orders page); a line whose invoice isn’t in it is held as
+              “No SO date” until it is uploaded or Finance types the SRP.
+            </span>
+          </div>
         </CardContent>
       </Card>
       <Card>
@@ -221,6 +308,28 @@ function RulesView({ rules, edit }: { rules: CommissionRules; edit?: (r: Commiss
               ))}
             </tbody>
           </table>
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px]">
+            <span className="font-medium">SMs who also take the SS share on their IH / IH / SM customers</span>
+            {edit ? (
+              <Input
+                className="h-7 w-56"
+                value={rules.inHouseSmTakesSs.join(', ')}
+                placeholder="Agent codes, e.g. MIKE, ERIC"
+                onChange={(e) =>
+                  up((r) => void (r.inHouseSmTakesSs = e.target.value.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)))
+                }
+              />
+            ) : (
+              <span>{rules.inHouseSmTakesSs.length ? rules.inHouseSmTakesSs.join(', ') : '—'}</span>
+            )}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Their IH / IH / SM customers are computed as IH / SM / SM (IH-SS-SM, AMSI). Other IH / IH / SM customers stay at the structure's code above.
+          </p>
+          <label className="mt-2 flex items-center gap-2 text-[13px]">
+            <input type="checkbox" checked={rules.noSmShareWhenSs} disabled={!edit} onChange={(e) => up((r) => void (r.noSmShareWhenSs = e.target.checked))} />
+            <span className="font-medium">An SM who is also the line's SS gets the SS share only (no SM share)</span>
+          </label>
         </CardContent>
       </Card>
       <Card>

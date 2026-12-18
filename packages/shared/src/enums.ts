@@ -88,7 +88,7 @@ export type TpType = (typeof TP_TYPES)[number];
 export const TP_TYPE_LABELS: Record<TpType, string> = { ONE_TIME: 'One time', RECURRING: 'Recurring' };
 
 /** MASTER_DATA: Finance's commission workbook (Customer List, Pricelist, TPF Listing, Special Comm Listing). */
-export const IMPORT_TYPES = ['SALES', 'COLLECTIONS', 'PRICELIST', 'MASTER_DATA'] as const;
+export const IMPORT_TYPES = ['SALES', 'COLLECTIONS', 'PRICELIST', 'MASTER_DATA', 'SALES_ORDERS'] as const;
 export type ImportType = (typeof IMPORT_TYPES)[number];
 
 export const IMPORT_STATUSES = ['UPLOADED', 'VALIDATING', 'VALIDATED', 'FAILED', 'COMMITTED', 'DISCARDED'] as const;

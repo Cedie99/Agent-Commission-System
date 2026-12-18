@@ -4,10 +4,14 @@
  * report's rules live in packages/shared/src/collection-report.ts.
  */
 import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
 import { Readable } from 'node:stream';
+import { PdfTableBuilder, type PdfTable, type PdfTextItem } from './pdf-table';
 import {
   D,
   FIELDS_BY_TYPE,
+  SALES_ORDER_HEADERS,
+  SALES_ORDER_OPTIONAL_HEADERS,
   formatDecimal,
   priceDecimals,
   priceListRowSchema,
@@ -159,7 +163,11 @@ export async function readWorkbookRows(buffer: Buffer, sheet: string | number | 
 
 export async function readSheet(buffer: Buffer, fileName: string, cfg: Pick<ImportMappingConfig, 'sheet' | 'headerRow'>): Promise<Sheet> {
   const headerRow = cfg.headerRow ?? 1;
-  const matrix: [number, unknown[]][] = /\.csv$/i.test(fileName) ? parseCsv(buffer.toString('utf8')).map((r, i) => [i + 1, r]) : await readWorkbookRows(buffer, cfg.sheet);
+  const matrix: [number, unknown[]][] = /\.csv$/i.test(fileName)
+    ? parseCsv(buffer.toString('utf8')).map((r, i) => [i + 1, r])
+    : /\.xls$/i.test(fileName)
+      ? xlsSheetRows(buffer, cfg.sheet)
+      : await readWorkbookRows(buffer, cfg.sheet);
   const header = matrix.find(([n]) => n === headerRow);
   if (!header) throw new Error(`Header row ${headerRow} not found`);
   const rows = matrix.filter(([n, cells]) => n > headerRow && cells.some((c) => c !== null && c !== undefined && String(c).trim() !== ''));
@@ -347,7 +355,7 @@ export function duplicatesWithinFile<T>(rows: { rowNo: number; parsed: T | null 
 /** The raw ERIC6 report's sheet name. A workbook that has it (e.g. Finance's own workbook) is read from that sheet, any other from its first sheet. */
 export const RAW_SHEET_NAME = 'Page 1';
 
-/** The deposit collection report: header row 1 of "Page 1" (or the first sheet / the CSV), streamed when the file allows. */
+/** The deposit collection report: header row 1 of "Page 1" (or the first sheet / the CSV), streamed when the file allows; a .xls through SheetJS. */
 export async function readRawReportSheet(buffer: Buffer, fileName: string): Promise<Sheet & { sheetName: string }> {
   if (/\.csv$/i.test(fileName)) return { ...(await readSheet(buffer, fileName, { headerRow: 1 })), sheetName: '' };
   try {
@@ -355,5 +363,131 @@ export async function readRawReportSheet(buffer: Buffer, fileName: string): Prom
   } catch (e) {
     if (!(e instanceof SheetNotFound)) throw e;
     return { ...(await readSheet(buffer, fileName, { sheet: 1, headerRow: 1 })), sheetName: 'the first sheet' };
+  }
+}
+
+// ───────────── legacy .xls (ERIC6's own export format) ─────────────
+
+/** One sheet of a .xls: its name and rows ([row number, cells from column A]). */
+export interface XlsSheet {
+  name: string;
+  rows: [number, unknown[]][];
+}
+
+/** A cell's value as the ExcelJS readers give it: text, number, boolean, a Date (UTC midnight-based) for a date cell, else null. */
+function xlsCell(c: XLSX.CellObject | undefined, date1904: boolean): unknown {
+  if (!c || c.t === 'e' || c.t === 'z' || c.v === undefined || c.v === null) return null;
+  if (c.t === 'n' && typeof c.v === 'number' && c.z !== undefined && XLSX.SSF.is_date(c.z)) {
+    // Excel serial days as calendar days, never through the local time zone (UTC+8 would turn 06/01 into 05/31).
+    return new Date(Date.UTC(date1904 ? 1904 : 1899, date1904 ? 0 : 11, date1904 ? 1 : 30) + c.v * 86_400_000);
+  }
+  return c.v;
+}
+
+/**
+ * Every sheet of a legacy .xls (BIFF), read with SheetJS (ExcelJS can't read .xls). A .xls holds at most 65,536 rows a
+ * sheet, so ERIC6 splits a long report into "Page 1 part1", "Page 1 part2"…: those are joined into one sheet named
+ * "Page 1", rows numbered on across the parts, with a part's repeat of the first part's header rows dropped.
+ * Empty rows are left out.
+ */
+export function readXlsSheets(buffer: Buffer): XlsSheet[] {
+  const wb = XLSX.read(buffer, { type: 'buffer', dense: true, cellNF: true, cellDates: false });
+  const date1904 = !!wb.Workbook?.WBProps?.date1904;
+  const parts = new Map<string, { part: number; name: string }[]>();
+  const order: string[] = [];
+  for (const name of wb.SheetNames) {
+    const m = /^(.*\S)\s+part\s*(\d+)$/i.exec(name.trim());
+    const base = m ? m[1]! : name;
+    if (!parts.has(base)) {
+      parts.set(base, []);
+      order.push(base);
+    }
+    parts.get(base)!.push({ part: m ? Number(m[2]) : 0, name });
+  }
+  return order.map((base) => {
+    const rows: [number, unknown[]][] = [];
+    let offset = 0;
+    const head: string[] = [];
+    const key = (cells: unknown[]) => cells.map((c) => (c === null || c === undefined ? '' : String(c).trim())).join('\u0001');
+    parts.get(base)!.sort((a, b) => a.part - b.part).forEach(({ name }, i) => {
+      const data = (wb.Sheets[name]?.['!data'] ?? []) as (XLSX.CellObject[] | undefined)[];
+      for (let r = 0; r < data.length; r++) {
+        const cells = Array.from(data[r] ?? [], (c) => xlsCell(c, date1904));
+        if (cells.every((c) => c === null || String(c).trim() === '')) continue;
+        if (i === 0 && head.length < 3) head.push(key(cells));
+        else if (i > 0 && head.includes(key(cells))) continue; // a later part repeating the header
+        rows.push([offset + r + 1, cells]);
+      }
+      offset += data.length;
+    });
+    return { name: base, rows };
+  });
+}
+
+/** One sheet of a .xls, by name (ignoring case; a split "name part1…" sheet counts as one) or 1-based position. */
+function xlsSheetRows(buffer: Buffer, sheet: string | number | undefined): [number, unknown[]][] {
+  const sheets = readXlsSheets(buffer);
+  const hit = typeof sheet === 'string' ? sheets.find((s) => s.name.trim().toLowerCase() === sheet.trim().toLowerCase()) : sheets[(sheet ?? 1) - 1];
+  if (!hit) throw new SheetNotFound(`Worksheet ${String(sheet ?? 1)} not found`);
+  return hit.rows;
+}
+
+// ───────────── ERIC6 sales register by invoice (CU010) ─────────────
+
+/**
+ * The Sales Register (CU010) as a header row and data rows: "Page 1" (its parts joined, see readXlsSheets) or the first
+ * sheet, header row 1. ERIC6 exports it as a legacy .xls; .xlsx and .csv copies are read too, and the report printed
+ * to PDF (ERIC6's own PDF export, with text: not a scan). A PDF's rows also say which page they are on.
+ */
+export async function readSalesRegister(buffer: Buffer, fileName: string): Promise<Sheet & { pageOfRow?: Map<number, number> }> {
+  if (/\.pdf$/i.test(fileName)) {
+    const wanted = new Set([...SALES_ORDER_HEADERS, ...SALES_ORDER_OPTIONAL_HEADERS].map(normalizeHeader));
+    const t = await readPdfTable(
+      buffer,
+      (texts) => {
+        const h = new Set(texts.map(normalizeHeader));
+        return h.has('documentno') && h.has('sonumber');
+      },
+      (name) => wanted.has(normalizeHeader(name)),
+    );
+    return { headers: t.headers, rows: t.rows, pageOfRow: t.pageOfRow };
+  }
+  const sheet = /\.csv$/i.test(fileName) ? await readSheet(buffer, fileName, { headerRow: 1 }) : await readRawReportSheet(buffer, fileName);
+  return { headers: sheet.headers, rows: sheet.rows };
+}
+
+// ───────────── PDF reports ─────────────
+
+/**
+ * A report printed to PDF as a table (see pdf-table.ts), read page by page with pdf.js. Only the text is read: no
+ * script, font loading or network (the file is untrusted). A PDF with no text (a scan) gives no header.
+ */
+export async function readPdfTable(buffer: Buffer, isHeader: (texts: readonly string[]) => boolean, keep?: (name: string) => boolean): Promise<PdfTable> {
+  // pdf.js is an ES module; this app is CommonJS, so this import() becomes require(), which loads an ES module on
+  // Node 20.19+ / 22.12+ (root package.json engines).
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const doc = await pdfjs.getDocument({
+    data: new Uint8Array(buffer),
+    isEvalSupported: false,
+    disableFontFace: true,
+    useSystemFonts: false,
+    stopAtErrors: true,
+    verbosity: 0,
+  }).promise;
+  try {
+    const table = new PdfTableBuilder(isHeader, keep);
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+      const items: PdfTextItem[] = [];
+      for (const it of content.items) {
+        if ('str' in it && it.str.trim()) items.push({ str: it.str, x: it.transform[4], y: it.transform[5], width: it.width, height: it.height });
+      }
+      table.addPage(items, p);
+      page.cleanup();
+    }
+    return table.result();
+  } finally {
+    await doc.destroy();
   }
 }

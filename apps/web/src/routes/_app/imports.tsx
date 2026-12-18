@@ -108,8 +108,8 @@ function ImportsPage() {
             <CardTitle>Upload</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            <Field label="ERIC6 deposit collection report (.xlsx / .csv)">
-              <input ref={fileRef} type="file" accept=".xlsx,.csv" className="text-xs file:mr-2 file:rounded file:border file:border-input file:bg-card file:px-2 file:py-1" />
+            <Field label="ERIC6 deposit collection report (.xlsx / .xls / .csv)">
+              <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="text-xs file:mr-2 file:rounded file:border file:border-input file:bg-card file:px-2 file:py-1" />
             </Field>
             {upload.error && <Alert>{upload.error.message}</Alert>}
             <Button onClick={() => upload.mutate()} disabled={!canWrite || upload.isPending}>
@@ -537,7 +537,12 @@ function ReportPanel({ batch, canWrite, month, setMonth }: { batch: ImportBatchV
         </span>
         {stats && (
           <span>
-            From {batch.rowCount.toLocaleString()} uploaded rows, left out: {stats.creditMemoRows.toLocaleString()} credit-memo (CM) rows (see the Credit memos tab), {stats.zeroQuantityRows.toLocaleString()} zero-quantity rows and{' '}
+            From {batch.rowCount.toLocaleString()} uploaded rows, left out: {stats.creditMemoRows.toLocaleString()} credit-memo (CM) rows (see the Credit memos tab), {stats.zeroQuantityRows.toLocaleString()} zero-quantity rows,{' '}
+            {stats.temporaryReceiptRows !== undefined && (
+              <>
+                {stats.temporaryReceiptRows.toLocaleString()} TR (temporary receipt) rows ({(stats.notYetCollectedLines ?? 0).toLocaleString()} lines with only a TR: not collected yet) and{' '}
+              </>
+            )}
             {stats.supersededRows.toLocaleString()} earlier payments / repeats of the same line.
           </span>
         )}
