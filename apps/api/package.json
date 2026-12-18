@@ -15,7 +15,8 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:seed": "prisma db seed",
     "prisma:reset": "prisma migrate reset --force",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "build:vercel": "nest build && node scripts/bundle.mjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
@@ -28,7 +29,9 @@
     "@ocs/engine": "workspace:*",
     "@ocs/shared": "workspace:*",
     "@prisma/client": "^5.22.0",
+    "@vercel/functions": "^4.0.4",
     "bcryptjs": "^2.4.3",
+    "compression": "^1.8.2",
     "decimal.js": "^10.4.3",
     "dotenv": "^16.4.5",
     "exceljs": "^4.4.0",
@@ -43,9 +46,11 @@
   "devDependencies": {
     "@nestjs/cli": "^10.4.8",
     "@types/bcryptjs": "^2.4.6",
+    "@types/compression": "^1.8.1",
     "@types/express": "^4.17.21",
     "@types/multer": "^1.4.12",
     "@types/node": "^22.9.0",
+    "esbuild": "^0.28.2",
     "prisma": "^5.22.0",
     "tsx": "^4.19.2",
     "typescript": "~5.6.3",

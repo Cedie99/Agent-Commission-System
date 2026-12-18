@@ -972,20 +972,32 @@ function PayeeChips({ l, names }: { l: WorksheetLine; names?: Record<string, str
   );
 }
 
+/** The Sales channel filter's value for lines whose customer has no channel. */
+const NO_CHANNEL = '(none)';
+
 function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView; canWrite: boolean; filter: Filter; onFilter: (f: Filter) => void }) {
   const [q, setQ] = useState('');
   const [page, setPage] = useState(1);
   const [full, setFull] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [openId, setOpenId] = useState<string | null>(null);
+  /** Sales channel shown: '' = every channel, NO_CHANNEL = lines whose customer has none. */
+  const [channel, setChannel] = useState('');
   const setFilter = (f: Filter) => {
     onFilter(f);
     setPage(1);
   };
+  /** The channels on this month's lines, with how many lines each. */
+  const channels = useMemo(() => {
+    const n = new Map<string, number>();
+    for (const l of view.lines) n.set(l.channel ?? NO_CHANNEL, (n.get(l.channel ?? NO_CHANNEL) ?? 0) + 1);
+    return [...n].sort(([a], [b]) => (a === NO_CHANNEL ? 1 : b === NO_CHANNEL ? -1 : a.localeCompare(b)));
+  }, [view.lines]);
 
   const rows = useMemo(() => {
     const k = q.trim().toUpperCase();
     return view.lines.filter((l) => {
+      if (channel && (l.channel ?? NO_CHANNEL) !== channel) return false;
       if (filter === 'held' && !(l.exceptions.length && !l.resolution)) return false;
       if (filter === 'resolved' && !(l.exceptions.length && l.resolution)) return false;
       if (filter === 'paying' && !l.payouts.length) return false;
@@ -998,12 +1010,13 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
       if (!k) return true;
       return [l.customerName, l.invoiceNo, l.itemNumber, l.itemDescription, l.asCode, l.ssCode, l.smCode, l.tpfNo, l.scCode, ...[l.asCode, l.ssCode, l.smCode].map((c) => agentNameOf(view.agentNames, c))].some((s) => s?.toUpperCase().includes(k));
     });
-  }, [view.lines, view.agentNames, q, filter]);
+  }, [view.lines, view.agentNames, q, filter, channel]);
   const shown = rows.slice((page - 1) * PAGE, page * PAGE);
   const ids = [...selected];
   const toggle = (id: string) => setSelected((s) => (s.has(id) ? (s.delete(id), new Set(s)) : new Set(s).add(id)));
   const allShown = shown.length > 0 && shown.every((l) => selected.has(l.id));
   const allRows = rows.length > 0 && rows.every((l) => selected.has(l.id));
+  const bagani = useMemo(() => new Set(view.baganiItems ?? []), [view.baganiItems]);
   const rowsTotal = useMemo(() => rows.reduce((t, l) => t.plus(D(l.total)), D('0')).toFixed(2), [rows]);
   const count = (pred: (l: WorksheetLine) => boolean) => view.lines.filter(pred).length;
 
@@ -1151,7 +1164,28 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
             }}
           />
         </div>
+        <Select
+          value={channel}
+          onChange={(e) => {
+            setChannel(e.target.value);
+            setPage(1);
+          }}
+          className="w-52"
+          aria-label="Sales channel"
+        >
+          <option value="">All sales channels</option>
+          {channels.map(([c, n]) => (
+            <option key={c} value={c}>
+              {c === NO_CHANNEL ? 'No channel' : c} ({n.toLocaleString()})
+            </option>
+          ))}
+        </Select>
         <span className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+          {bagani.size > 0 && (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="inline-block size-3 rounded-sm border border-blue-300 bg-blue-100" /> Bagani item
+            </span>
+          )}
           <span>
             {plural(rows.length, 'line')} · <Peso value={rowsTotal} className="font-semibold text-foreground" />
           </span>
@@ -1190,8 +1224,8 @@ function LinesTable({ view, canWrite, filter, onFilter }: { view: WorksheetView;
         columns={full ? sheet : compact}
         data={shown}
         onRowClick={(l) => setOpenId(l.id)}
-        rowClassName={(l) => (l.exceptions.length && !l.resolution ? 'bg-amber-50/50' : undefined)}
-        empty={q || filter !== 'all' ? 'No line matches the search or filter.' : 'No lines.'}
+        rowClassName={(l) => (bagani.has(l.itemNumber) ? 'bg-blue-100/70 hover:bg-blue-100' : l.exceptions.length && !l.resolution ? 'bg-amber-50/50' : undefined)}
+        empty={q || channel || filter !== 'all' ? 'No line matches the search or filter.' : 'No lines.'}
       />
       <Pager page={page} pageSize={PAGE} total={rows.length} onPage={setPage} />
       {openId && view.lines.some((l) => l.id === openId) && <LineDetail line={view.lines.find((l) => l.id === openId)!} view={view} canWrite={canWrite} onClose={() => setOpenId(null)} />}

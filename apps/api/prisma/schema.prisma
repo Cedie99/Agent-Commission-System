@@ -3,12 +3,17 @@
 // Enums must stay in sync with packages/shared/src/enums.ts (checked by a test).
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  // native: this machine; rhel-openssl-3.0.x: Vercel Functions.
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
+  url       = env("DATABASE_URL")
+  // Migrations need a direct (session) connection: on Supabase, DATABASE_URL is the transaction pooler.
+  // Locally, set both to the same URL.
+  directUrl = env("DIRECT_URL")
 }
 
 // ───────────────────────────── enums ─────────────────────────────
@@ -415,6 +420,9 @@ model ImportBatch {
   /// Master data uploads (MASTER_DATA): MasterImportMeta (apps/api/src/master-data). null for every other upload.
   masterMeta     Json?
   createdAt      DateTime       @default(now())
+  /// Last change (status included). On Vercel, an upload still UPLOADED/VALIDATING long after this was cut off by the
+  /// function time limit (jobs/stuck-batches.ts).
+  updatedAt      DateTime       @default(now()) @updatedAt
   committedAt    DateTime?
 
   rows               ImportRow[]

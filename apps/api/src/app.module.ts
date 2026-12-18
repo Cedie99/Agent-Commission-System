@@ -6,6 +6,7 @@ import { AuditInterceptor, AuditModule } from './audit/audit.service';
 import { AuthModule } from './auth/auth.module';
 import { AuthGuard, Public } from './common/auth';
 import { ErrorsFilter } from './common/errors.filter';
+import { FilesModule } from './common/file-store';
 import { PrismaModule } from './common/prisma.service';
 import { RedactionInterceptor } from './common/redaction';
 import { ComputeRunsModule } from './compute-runs/compute-runs.module';
@@ -43,6 +44,7 @@ class HealthController {
     PrismaModule,
     AuditModule,
     JobsModule,
+    FilesModule,
     AuthModule,
     ImportsModule,
     RatesModule,

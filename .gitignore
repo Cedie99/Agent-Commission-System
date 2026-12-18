@@ -12,3 +12,6 @@ samples/~$*
 apps/web/.tanstack/
 samples/*FULL COPY*.xlsx
 samples/*Commission*v*.xlsx
+
+.vercel
+.env*.local

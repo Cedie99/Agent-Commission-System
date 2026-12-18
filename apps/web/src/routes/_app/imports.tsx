@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader, Select, Textarea } from '@/components/ui/primitives';
-import { api, download, type Paged } from '@/lib/api';
+import { api, download, uploadFile, type Paged } from '@/lib/api';
 import { can } from '@/lib/auth';
 import { cn, fmtDateTime } from '@/lib/utils';
 
@@ -64,10 +64,7 @@ function ImportsPage() {
     mutationFn: async () => {
       const file = fileRef.current?.files?.[0];
       if (!file) throw new Error('Choose a file first');
-      const fd = new FormData();
-      fd.append('type', 'COLLECTIONS');
-      fd.append('file', file);
-      return api<ImportBatchView>('/imports', { method: 'POST', body: fd });
+      return uploadFile<ImportBatchView>('/imports', file, { type: 'COLLECTIONS' });
     },
     onSuccess: (b) => {
       setSelected(b.id);

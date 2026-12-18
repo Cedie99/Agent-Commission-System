@@ -61,17 +61,17 @@ import {
 } from '@ocs/shared';
 import ExcelJS from 'exceljs';
 import type { Response } from 'express';
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { assertPermission, CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
 import { isoDate, toPrisma, toPrismaOrNull } from '../common/convert';
+import { FileStore, receivedFile, type ReceivedFile } from '../common/file-store';
 import { PrismaService } from '../common/prisma.service';
 import { sendXlsx } from '../common/xlsx';
 import { ZodPipe } from '../common/zod.pipe';
 import { JobsService, QUEUES } from '../jobs/jobs.service';
+import { failStuckBatches } from '../jobs/stuck-batches';
 import { describeShare, paidSharesOf } from '../worksheet/payout-lock';
 import { lineKeyOf } from '../worksheet/worksheet.module';
 import { carryForward } from '../worksheet/carry-forward';
@@ -132,7 +132,6 @@ const reportLineColumns = (batchId: string, dateCol: 'orDate' | 'cmDate', noCol:
   { name: 'priceList', type: 'text', value: (l) => l.priceList },
 ];
 
-const UPLOAD_DIR = resolve(process.env.UPLOAD_DIR ?? './uploads');
 // Deposit reports, price lists and Sales Registers (a year of CU010 .xls can pass 20 MB). Master data has its own limit.
 const MAX_MB = Number.parseInt(process.env.MAX_UPLOAD_MB ?? '100', 10);
 
@@ -153,10 +152,10 @@ export class ImportsService implements OnModuleInit {
     private readonly prisma: PrismaService,
     private readonly jobs: JobsService,
     private readonly audit: AuditService,
+    private readonly files: FileStore,
   ) {}
 
   async onModuleInit() {
-    await mkdir(UPLOAD_DIR, { recursive: true });
     void this.jobs.work<{ batchId: string }>(QUEUES.IMPORT_VALIDATE, ({ batchId }) => this.validate(batchId));
   }
 
@@ -165,7 +164,7 @@ export class ImportsService implements OnModuleInit {
    * PRICELIST: the ERIC6 "Price List Item" export, read through its column mapping. SALES is retired.
    * SALES_ORDERS: ERIC6's Sales Register by invoice (CU010, a legacy .xls): each invoice line's Sales Order and SO date.
    */
-  async upload(file: Express.Multer.File | undefined, dto: z.infer<typeof CreateImportDto>, user: RequestUser) {
+  async upload(file: ReceivedFile | undefined, dto: z.infer<typeof CreateImportDto>, user: RequestUser) {
     if (!file) throw new BadRequestException('No file uploaded (field "file")');
     // .xlsm is read as a plain workbook (ERIC6 exports price lists as .xlsm); macros are never run.
     // A legacy .xls (ERIC6's own export format) is read with SheetJS (readXlsSheets in parse.ts).
@@ -183,8 +182,7 @@ export class ImportsService implements OnModuleInit {
       mappingId = mapping.id;
     }
     const fileHash = createHash('sha256').update(file.buffer).digest('hex');
-    const storedPath = join(UPLOAD_DIR, `${randomUUID()}-${basename(file.originalname).replace(/[^\w.-]/g, '_')}`);
-    await writeFile(storedPath, file.buffer);
+    const storedPath = await this.files.save(file);
     const batch = await this.prisma.importBatch.create({
       data: { type: dto.type, fileName: file.originalname, fileHash, storedPath, mappingId, uploadedById: user.id },
     });
@@ -204,7 +202,7 @@ export class ImportsService implements OnModuleInit {
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
     const fileErrors: ImportRowError[] = [];
     try {
-      const sheet = await readRawReportSheet(await readFile(batch.storedPath), batch.fileName);
+      const sheet = await readRawReportSheet(await this.files.read(batch.storedPath), batch.fileName);
       const { index, missing } = mapRawReportHeaders(sheet.headers);
       if (missing.length) {
         fileErrors.push({
@@ -290,7 +288,7 @@ export class ImportsService implements OnModuleInit {
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
     const fileErrors: ImportRowError[] = [];
     try {
-      const sheet = await readSalesRegister(await readFile(batch.storedPath), batch.fileName);
+      const sheet = await readSalesRegister(await this.files.read(batch.storedPath), batch.fileName);
       const cols = mapSalesOrderHeaders(sheet.headers);
       if (cols.missing.length) {
         fileErrors.push({
@@ -385,7 +383,7 @@ export class ImportsService implements OnModuleInit {
     const fileErrors: ImportRowError[] = [];
     try {
       const cfg = ImportMappingConfig.parse(batch.mapping?.config ?? {});
-      const sheet = await readSheet(await readFile(batch.storedPath), batch.fileName, cfg);
+      const sheet = await readSheet(await this.files.read(batch.storedPath), batch.fileName, cfg);
       const { index, missing } = mapHeaders(batch.type, sheet.headers, cfg);
       if (missing.length) {
         fileErrors.push({ rowNo: cfg.headerRow, message: `Missing required columns: ${missing.join(', ')}. Found headers: ${sheet.headers.filter(Boolean).join(', ')}` });
@@ -585,7 +583,7 @@ export class ImportsService implements OnModuleInit {
       this.prisma.collection.count({ where: { batchId } }),
     ]);
     await this.prisma.importBatch.delete({ where: { id: batchId } });
-    await unlink(batch.storedPath).catch(() => {});
+    await this.files.remove(batch.storedPath);
     await this.audit.log({
       userId: user.id,
       action: 'import.delete',
@@ -596,6 +594,7 @@ export class ImportsService implements OnModuleInit {
   }
 
   async list(type?: ImportType) {
+    await failStuckBatches(this.prisma);
     const rows = await this.prisma.importBatch.findMany({ where: type ? { type } : {}, orderBy: { createdAt: 'desc' }, take: 200 });
     const users = await this.userEmails(rows.map((r) => r.uploadedById));
     return rows.map((b) => this.batchView(b, users.get(b.uploadedById) ?? b.uploadedById));
@@ -609,6 +608,7 @@ export class ImportsService implements OnModuleInit {
   }
 
   async view(id: string): Promise<ImportBatchView> {
+    await failStuckBatches(this.prisma);
     const b = await this.prisma.importBatch.findUnique({ where: { id } });
     if (!b) throw new NotFoundException();
     const users = await this.userEmails([b.uploadedById]);
@@ -845,7 +845,10 @@ const WRITE = ['imports:write', 'pricelists:write'] as const;
 
 @Controller('imports')
 export class ImportsController {
-  constructor(private readonly svc: ImportsService) {}
+  constructor(
+    private readonly svc: ImportsService,
+    private readonly files: FileStore,
+  ) {}
 
   private async allow(u: RequestUser, id: string, access: 'read' | 'write') {
     assertPermission(u, importPermission(await this.svc.typeOf(id), access));
@@ -854,9 +857,14 @@ export class ImportsController {
   @Post()
   @RequirePermission(WRITE)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_MB * 1024 * 1024 } }))
-  upload(@UploadedFile() file: Express.Multer.File | undefined, @Body(new ZodPipe(CreateImportDto)) dto: z.infer<typeof CreateImportDto>, @CurrentUser() u: RequestUser) {
+  async upload(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body(new ZodPipe(CreateImportDto)) dto: z.infer<typeof CreateImportDto>,
+    @Body() body: { uploadKey?: unknown; fileName?: unknown },
+    @CurrentUser() u: RequestUser,
+  ) {
     assertPermission(u, importPermission(dto.type, 'write'));
-    return this.svc.upload(file, dto, u);
+    return this.svc.upload(await receivedFile(this.files, file, body, MAX_MB), dto, u);
   }
 
   @Get()

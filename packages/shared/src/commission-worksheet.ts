@@ -767,6 +767,11 @@ export interface WorksheetView {
   agentNames: Record<string, string>;
   /** Salesman names on this month's invoices with no agent code yet (their lines are held), with how many lines. */
   unlinkedSalesmen: { name: string; lines: number }[];
+  /**
+   * Item numbers on this month's lines that are Bagani products: items on an ERIC6 price list named BAGANI
+   * (highlighted on the Lines tab). Not every line sold on a Bagani list: those lists also carry other brands' items.
+   */
+  baganiItems?: string[];
   /** Choices for the per-line TPF no. and SC code (active ones). */
   options: {
     tpfs: { tpfNo: string; tpCode: string; amountPerLiter: string | null; type: string | null; customerName: string | null; invoiceNo: string | null }[];

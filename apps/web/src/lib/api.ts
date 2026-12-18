@@ -67,3 +67,27 @@ export interface Paged<T> {
   page: number;
   pageSize: number;
 }
+
+type UploadTarget = { mode: 'disk' } | { mode: 'storage'; key: string; uploadUrl: string };
+
+/**
+ * Uploads a file to an API endpoint that reads it (imports, master data). Where the API keeps files in Supabase Storage
+ * (always on Vercel, which refuses requests over 4.5 MB), the file goes straight to the bucket and the endpoint gets its
+ * key; otherwise it is posted to the endpoint as multipart form data, as before.
+ */
+export async function uploadFile<T>(path: string, file: File, fields: Record<string, string | undefined> = {}): Promise<T> {
+  const target = await api<UploadTarget>(`/files/upload-target?fileName=${encodeURIComponent(file.name)}`);
+  if (target.mode === 'disk') {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) if (v !== undefined) fd.append(k, v);
+    fd.append('file', file);
+    return api<T>(path, { method: 'POST', body: fd });
+  }
+  const put = await fetch(target.uploadUrl, { method: 'PUT', headers: { 'content-type': file.type || 'application/octet-stream' }, body: file });
+  if (!put.ok) {
+    const text = await put.text().catch(() => '');
+    const tooBig = put.status === 413 || /maximum allowed size|too large/i.test(text);
+    throw new ApiError(put.status, tooBig ? 'The file is too large to upload (the limit is 50 MB).' : `Upload failed (${put.status})`, text);
+  }
+  return api<T>(path, { method: 'POST', json: { ...fields, uploadKey: target.key, fileName: file.name } });
+}

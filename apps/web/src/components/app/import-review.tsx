@@ -11,7 +11,7 @@ import { ListPrice, Peso, Qty, StatusBadge } from '@/components/app/format';
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
 import { Alert, Badge, Card, CardContent, CardHeader, CardTitle } from '@/components/ui/primitives';
-import { api, download, type Paged } from '@/lib/api';
+import { api, download, uploadFile, type Paged } from '@/lib/api';
 import { can } from '@/lib/auth';
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils';
 
@@ -48,11 +48,7 @@ export const fileInputClass = 'text-xs file:mr-2 file:rounded file:border file:b
 export async function sendImportFile(type: ImportType, input: HTMLInputElement | null, mappingId?: string) {
   const file = input?.files?.[0];
   if (!file) throw new Error('Choose a file first');
-  const fd = new FormData();
-  fd.append('type', type);
-  if (mappingId) fd.append('mappingId', mappingId);
-  fd.append('file', file);
-  return api<ImportBatchView>('/imports', { method: 'POST', body: fd });
+  return uploadFile<ImportBatchView>('/imports', file, { type, mappingId });
 }
 
 /**

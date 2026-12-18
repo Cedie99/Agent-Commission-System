@@ -1,0 +1,13 @@
+# Never upload: secrets, Finance's and ERIC6's real files, local uploads, build output (Vercel builds its own).
+.env
+**/.env
+**/.env.local
+samples
+**/uploads
+**/node_modules
+**/dist
+.claude
+*.xlsx
+*.xlsm
+*.xls
+*.pdf

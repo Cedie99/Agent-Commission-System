@@ -27,7 +27,7 @@ import { AgentCode, CHANGE_TONE, Missing, Pills, Tabs } from '@/components/app/m
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
 import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader } from '@/components/ui/primitives';
-import { api, type Paged } from '@/lib/api';
+import { api, uploadFile, type Paged } from '@/lib/api';
 import { can } from '@/lib/auth';
 import { cn, fmtDateTime, todayIso } from '@/lib/utils';
 
@@ -69,9 +69,7 @@ function MasterDataPage() {
     mutationFn: async () => {
       const file = fileRef.current?.files?.[0];
       if (!file) throw new Error('Choose a file first');
-      const fd = new FormData();
-      fd.append('file', file);
-      return api<MasterImportView>('/master-data/imports', { method: 'POST', body: fd });
+      return uploadFile<MasterImportView>('/master-data/imports', file);
     },
     onSuccess: (v) => {
       setSelected(v.batch.id);

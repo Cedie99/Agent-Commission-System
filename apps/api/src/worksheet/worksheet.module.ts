@@ -141,8 +141,16 @@ export class WorksheetService {
       register: registerCounts(lines),
       agentNames: await this.agentNames(lines.flatMap((l) => [l.asCode, l.ssCode, l.smCode, l.tp.code, l.sc.code, ...l.payouts.map((p) => p.code)]).filter((c): c is string => !!c)),
       unlinkedSalesmen,
+      baganiItems: await this.baganiItems(lines.map((l) => l.itemNumber)),
       options,
     };
+  }
+
+  /** The given item numbers that are on an ERIC6 price list named BAGANI ("-O" codes matched as one product). */
+  async baganiItems(itemNumbers: readonly string[]): Promise<string[]> {
+    const rows = await this.prisma.erpPriceListItem.findMany({ where: { priceList: { contains: 'BAGANI', mode: 'insensitive' } }, select: { itemCode: true }, distinct: ['itemCode'] });
+    const keys = new Set(rows.map((r) => erpPriceKey(r.itemCode)));
+    return [...new Set(itemNumbers)].filter((n) => keys.has(erpPriceKey(n)));
   }
 
   /**

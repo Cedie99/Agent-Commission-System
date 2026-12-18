@@ -186,6 +186,16 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
 - Carry forward (`apps/api/src/worksheet/carry-forward.ts`): when a deposit report is read, each line copies Finance's
   manual columns and adjustments from the latest earlier upload with the same `invoiceLineKey` (`carriedFromBatchId`).
   A new manual column on `CollectionReportLine` must be added there too.
+- Deployment: Vercel (one project, `vercel.json` Services: `web` at `/`, `api` at `/api`, functions in `fra1` next to the
+  Supabase database, eu-central-1). DB: `DATABASE_URL` = Supabase transaction pooler (6543), `DIRECT_URL` = session
+  pooler (migrations and pg-boss). The API is served from `apps/api/vercel-entry.js` → `dist/vercel/api.js`, the tsc
+  output bundled by `scripts/bundle.mjs` (Vercel's own TS compile and file tracing break Nest's decorator metadata,
+  default imports and workspace deps); a package that reads its own files at runtime must stay external there and in
+  `includeFiles`. On Vercel: uploads go browser → private Supabase Storage bucket (`common/file-store.ts`,
+  `uploadFile` in the web's `lib/api.ts`; requests and responses are capped at 4.5 MB, so responses are gzipped); jobs run
+  inline after the response (`INLINE_JOBS`, `waitUntil`, maxDuration 800 s) and an upload cut off stays FAILED
+  (`jobs/stuck-batches.ts`). Build env: `npm_config_node_linker=hoisted`, `NODE_OPTIONS=--experimental-require-module`
+  (pdfkit requires the ES-module fontkit). Local dev keeps pg-boss and, without Supabase keys, UPLOAD_DIR.
 - When adding an engine rule: add tests first (including grace/edge cases), keep explanations agent-safe, and bump `ENGINE_VERSION`.
 
 ## Not built yet (stubs/placeholders)

@@ -81,19 +81,18 @@ import {
   type TpfRecord,
 } from '@ocs/shared';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
 import { bulkInsert } from '../common/bulk-insert';
 import { dateFromIso, dateFromIsoOrNull, isoDateOrNull, toPrismaOrNull, wire } from '../common/convert';
+import { FileStore, receivedFile, type ReceivedFile } from '../common/file-store';
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { JobsService, QUEUES } from '../jobs/jobs.service';
+import { failStuckBatches } from '../jobs/stuck-batches';
 import { readMasterSheets } from './reader';
 import { RulesService } from './rules';
 
-const UPLOAD_DIR = resolve(process.env.UPLOAD_DIR ?? './uploads');
 /** Finance's whole commission workbook is ~46 MB, so this upload has its own, larger limit. */
 const MAX_MB = Number.parseInt(process.env.MASTER_UPLOAD_MAX_MB ?? '100', 10);
 
@@ -154,19 +153,18 @@ export class MasterImportService implements OnModuleInit {
     private readonly jobs: JobsService,
     private readonly audit: AuditService,
     private readonly rules: RulesService,
+    private readonly files: FileStore,
   ) {}
 
   async onModuleInit() {
-    await mkdir(UPLOAD_DIR, { recursive: true });
     void this.jobs.work<{ batchId: string }>(QUEUES.MASTER_VALIDATE, ({ batchId }) => this.validate(batchId));
   }
 
-  async upload(file: Express.Multer.File | undefined, user: RequestUser) {
+  async upload(file: ReceivedFile | undefined, user: RequestUser) {
     if (!file) throw new BadRequestException('No file uploaded (field "file")');
     if (!/\.(xlsx|xlsm|xls)$/i.test(file.originalname)) throw new BadRequestException('Upload the workbook as .xlsx, .xlsm or .xls');
     const fileHash = createHash('sha256').update(file.buffer).digest('hex');
-    const storedPath = join(UPLOAD_DIR, `${randomUUID()}-${basename(file.originalname).replace(/[^\w.-]/g, '_')}`);
-    await writeFile(storedPath, file.buffer);
+    const storedPath = await this.files.save(file);
     const batch = await this.prisma.importBatch.create({ data: { type: 'MASTER_DATA', fileName: file.originalname, fileHash, storedPath, uploadedById: user.id } });
     await this.jobs.send(QUEUES.MASTER_VALIDATE, { batchId: batch.id });
     return this.view(batch.id);
@@ -181,7 +179,7 @@ export class MasterImportService implements OnModuleInit {
     await this.prisma.importBatch.update({ where: { id: batchId }, data: { status: 'VALIDATING' } });
     const fileErrors: ImportRowError[] = [];
     try {
-      const sheets = await readMasterSheets(await readFile(batch.storedPath), batch.fileName);
+      const sheets = await readMasterSheets(await this.files.read(batch.storedPath), batch.fileName);
       const today = new Date().toISOString().slice(0, 10);
       const { rules, saved: rulesSaved } = await this.rules.rulesFor(today);
       if (!rulesSaved) fileErrors.push({ rowNo: 0, message: "Warning: no commission rules are saved yet, so Finance's workbook packaging table was used for prices per liter" });
@@ -563,12 +561,14 @@ export class MasterImportService implements OnModuleInit {
   }
 
   async list(): Promise<ImportBatchView[]> {
+    await failStuckBatches(this.prisma);
     const rows = await this.prisma.importBatch.findMany({ where: { type: 'MASTER_DATA' }, orderBy: { createdAt: 'desc' }, take: 100 });
     const emails = await this.userEmails(rows.map((r) => r.uploadedById));
     return rows.map((b) => this.batchView(b, emails.get(b.uploadedById) ?? b.uploadedById));
   }
 
   async view(id: string): Promise<MasterImportView> {
+    await failStuckBatches(this.prisma);
     const b = await this.prisma.importBatch.findUnique({ where: { id } });
     if (!b || b.type !== 'MASTER_DATA') throw new NotFoundException();
     const emails = await this.userEmails([b.uploadedById]);
@@ -848,7 +848,7 @@ export class MasterImportService implements OnModuleInit {
       },
       { timeout: 120_000 },
     );
-    await unlink(b.storedPath).catch(() => {});
+    await this.files.remove(b.storedPath);
     await this.audit.log({ userId: user.id, action: 'masterdata.delete', entity: 'ImportBatch', entityId: id, before: { fileName: b.fileName, status: b.status }, after: result });
     return result;
   }
@@ -917,13 +917,16 @@ export interface MasterDeleteResult {
 
 @Controller('master-data')
 export class MasterImportController {
-  constructor(private readonly svc: MasterImportService) {}
+  constructor(
+    private readonly svc: MasterImportService,
+    private readonly files: FileStore,
+  ) {}
 
   @Post('imports')
   @RequirePermission('masterdata:write')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_MB * 1024 * 1024 } }))
-  upload(@UploadedFile() file: Express.Multer.File | undefined, @CurrentUser() u: RequestUser) {
-    return this.svc.upload(file, u);
+  async upload(@UploadedFile() file: Express.Multer.File | undefined, @Body() body: { uploadKey?: unknown; fileName?: unknown }, @CurrentUser() u: RequestUser) {
+    return this.svc.upload(await receivedFile(this.files, file, body, MAX_MB), u);
   }
 
   @Get('imports')
