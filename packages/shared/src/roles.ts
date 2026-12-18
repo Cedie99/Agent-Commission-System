@@ -1,4 +1,4 @@
-import type { RoleCode, RunType } from './enums';
+import type { ImportType, RoleCode, RunType } from './enums';
 
 /**
  * Roles allowed to see confidential computation details (grace period, actual days,
@@ -7,37 +7,52 @@ import type { RoleCode, RunType } from './enums';
  */
 export const CONFIDENTIAL_VIEWER_ROLES: readonly RoleCode[] = ['ADMIN', 'FINANCE'];
 
+/**
+ * The roles a sign-in account can be given (Users page, POST/PUT /users): Admin (every page), Finance and Sales Support
+ * (the price lists only). Accounts aren't linked to a person in People.
+ */
+export const ACCOUNT_ROLES = ['ADMIN', 'FINANCE', 'SSD'] as const satisfies readonly RoleCode[];
+export type AccountRole = (typeof ACCOUNT_ROLES)[number];
+
 /** Sales roles that only see their own commission lines. */
 export const PAYEE_ROLES: readonly RoleCode[] = ['AS', 'SS', 'RSR', 'SM', 'RSRM', 'NSM', 'VP'];
 
+/**
+ * Sales Support (SSD) keeps the price lists up to date and sees nothing else: no dashboard, no commission, no
+ * customers or people. Admin can do everything.
+ */
 export const PERMISSIONS = {
-  'dashboard:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS', 'SUPPORT'],
-  'imports:read': ['ADMIN', 'FINANCE', 'SUPPORT', 'SSD'],
+  'dashboard:read': ['ADMIN', 'FINANCE', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS', 'SUPPORT'],
+  /** Deposit report (SALES / COLLECTIONS) imports. Price list imports need pricelists:* instead (importPermission). */
+  'imports:read': ['ADMIN', 'FINANCE', 'SUPPORT'],
   'imports:write': ['ADMIN', 'FINANCE', 'SUPPORT'],
-  'customers:read': ['ADMIN', 'FINANCE', 'SSD', 'SUPPORT', 'VP', 'NSM', 'SM'],
+  /**
+   * Both price list pages: Channel pricelists (the SRPs the commission worksheet uses: versions and items) and
+   * Price Lists (the ERIC6 Price List Item import, saved prices, correcting a saved price).
+   */
+  'pricelists:read': ['ADMIN', 'FINANCE', 'SSD'],
+  'pricelists:write': ['ADMIN', 'FINANCE', 'SSD'],
+  'customers:read': ['ADMIN', 'FINANCE', 'SUPPORT', 'VP', 'NSM', 'SM'],
   'customers:write': ['ADMIN', 'FINANCE', 'SUPPORT'],
-  'people:read': ['ADMIN', 'FINANCE', 'SSD', 'SUPPORT', 'VP', 'NSM', 'SM'],
+  'people:read': ['ADMIN', 'FINANCE', 'SUPPORT', 'VP', 'NSM', 'SM'],
   'people:write': ['ADMIN', 'FINANCE', 'SUPPORT'],
-  /** Commission master data: customers, pricelists, commission rules, TP agreements, special commissions. */
-  'masterdata:read': ['ADMIN', 'FINANCE', 'SSD'],
+  /** Commission master data: customers, commission rules, TP agreements, special commissions (pricelists: pricelists:*). */
+  'masterdata:read': ['ADMIN', 'FINANCE'],
   'masterdata:write': ['ADMIN', 'FINANCE'],
   /** The commission worksheet. Finance and Admin only: it shows actual days, which reveal the grace period. */
   'commission:read': ['ADMIN', 'FINANCE'],
   'commission:write': ['ADMIN', 'FINANCE'],
   /** Lock a month of the commission worksheet for payment (the payout register), or reopen one. */
   'commission:lock': ['ADMIN', 'FINANCE'],
-  'rates:read': ['ADMIN', 'FINANCE', 'SSD'],
+  'rates:read': ['ADMIN', 'FINANCE'],
   'rates:write': ['ADMIN', 'FINANCE'],
-  /** Similar items (SRP references): an item with no Platinum / Comet price takes a similar item's SRP. Sales Support keeps the list. */
-  'srpref:read': ['ADMIN', 'FINANCE', 'SSD'],
-  'srpref:write': ['ADMIN', 'SSD'],
-  'runs:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
+  'runs:read': ['ADMIN', 'FINANCE', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
   'runs:create': ['ADMIN', 'FINANCE'],
   'runs:lock': ['ADMIN', 'FINANCE'],
-  'exceptions:read': ['ADMIN', 'FINANCE', 'SSD', 'SUPPORT'],
+  'exceptions:read': ['ADMIN', 'FINANCE', 'SUPPORT'],
   'exceptions:resolve': ['ADMIN', 'FINANCE'],
-  'statements:read': ['ADMIN', 'FINANCE', 'SSD', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
-  'ledgers:read': ['ADMIN', 'FINANCE', 'SSD'],
+  'statements:read': ['ADMIN', 'FINANCE', 'VP', 'NSM', 'SM', 'RSRM', 'SS', 'RSR', 'AS'],
+  'ledgers:read': ['ADMIN', 'FINANCE'],
   'settings:read': ['ADMIN', 'FINANCE'],
   'settings:confidential': ['ADMIN', 'FINANCE'],
   'audit:read': ['ADMIN', 'FINANCE'],
@@ -51,6 +66,11 @@ export type Permission = keyof typeof PERMISSIONS;
 export function hasPermission(roles: readonly RoleCode[], perm: Permission): boolean {
   const allowed = PERMISSIONS[perm] as readonly RoleCode[];
   return roles.some((r) => allowed.includes(r));
+}
+
+/** The permission an import of this type needs: price list imports belong to the price list pages (Sales Support). */
+export function importPermission(type: ImportType, access: 'read' | 'write'): Permission {
+  return type === 'PRICELIST' ? `pricelists:${access}` : `imports:${access}`;
 }
 
 export function canSeeConfidential(roles: readonly RoleCode[]): boolean {

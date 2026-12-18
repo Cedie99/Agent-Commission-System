@@ -49,8 +49,8 @@ const NAV: NavSection[] = [
       { to: '/master-data', label: 'Master data import', icon: FileUp, perm: 'masterdata:read', tag: '1–2' },
       { to: '/people', label: 'People', icon: Users, perm: 'people:read', tag: '3', optional: true },
       { to: '/customers', label: 'Customers', icon: Building2, perm: 'masterdata:read', tag: '4' },
-      { to: '/price-lists', label: 'Price lists (ERIC6)', icon: Tags, perm: 'imports:read', tag: '4' },
-      { to: '/similar-items', label: 'Similar items (SRP)', icon: Link2, perm: 'srpref:read', tag: '4' },
+      { to: '/price-lists', label: 'Price lists (ERIC6)', icon: Tags, perm: 'pricelists:read', tag: '4' },
+      { to: '/similar-items', label: 'Similar items (SRP)', icon: Link2, perm: 'pricelists:read', tag: '4' },
       { to: '/commission-rules', label: 'Commission rules', icon: Scale, perm: 'masterdata:read', tag: '4' },
       { to: '/tp-sc', label: 'TP & SC', icon: Handshake, perm: 'masterdata:read', tag: '4' },
     ],
@@ -74,7 +74,7 @@ const NAV: NavSection[] = [
   },
   {
     section: 'Reference',
-    items: [{ to: '/pricelists', label: 'Channel pricelists (old)', icon: Wallet, perm: 'masterdata:read' }],
+    items: [{ to: '/pricelists', label: 'Channel pricelists (old)', icon: Wallet, perm: 'pricelists:read' }],
   },
   {
     section: 'Admin',
@@ -100,6 +100,11 @@ const HIDDEN: NavItem[] = [
 
 /** Whether a menu link is the page you're on (or one of its sub-pages). '/commission' isn't active on '/commission-rules'. */
 const isActive = (to: string, pathname: string) => (to === '/' ? pathname === '/' : pathname === to || pathname.startsWith(`${to}/`));
+
+/** The first page of the menu this account may open: the home page of an account without the dashboard (Sales Support). */
+export function firstAllowedPage(): string | null {
+  return NAV.flatMap((s) => s.items).find((i) => i.to !== '/' && can(i.perm))?.to ?? null;
+}
 
 /** The permission a page needs, taken from the menu so the menu and the route guard always agree. */
 export function requiredPermission(pathname: string): Permission | null {

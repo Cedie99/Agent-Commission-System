@@ -57,7 +57,7 @@ import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
 import { sendPdf } from '../common/pdf';
 import { sendXlsx } from '../common/xlsx';
-import { accountName } from '../users/rules';
+import { signatureNames } from '../settings/file-signatures';
 import { PAYOUT_INCLUDE, payoutBatchViews } from './payout-lock';
 import { weeklyFileName, weeklyPdf, weeklyWorkbook } from './weekly-export';
 import type { FileFormat } from './worksheet-export';
@@ -173,17 +173,16 @@ export class PayoutsService {
 
   /**
    * The week as an Excel or PDF file (weekly-export.ts): each Account Specialist's AS shares of lines collected in the
-   * range, to pay and already paid; with `code`, one Account Specialist. "Prepared by" carries the downloading account's
-   * name (accountName), else is left blank (never the email).
+   * range, to pay and already paid; with `code`, one Account Specialist. "Prepared by" and "Approved by" carry the
+   * names saved on the Settings page (signatureNames in settings/file-signatures.ts).
    */
   async weeklyFile(q: WeeklyExportQuery, format: FileFormat, user: RequestUser): Promise<{ fileName: string; buffer: Buffer }> {
-    const [{ view, lines }, account] = await Promise.all([this.weekData(q), this.prisma.user.findUnique({ where: { id: user.id }, include: { person: true } })]);
+    const [{ view, lines }, by] = await Promise.all([this.weekData(q), signatureNames(this.prisma, user.id)]);
     if (!view.batch) throw new NotFoundException('No deposit collection report is uploaded yet');
     const code = q.code?.trim().toUpperCase();
     const agents = weeklyFileAgents(lines, view.week, view.collectedFrom, code);
     if (code && !agents.length) throw new NotFoundException(`${code} has no AS commission collected ${view.collectedFrom} to ${view.week.end}`);
     const file = { week: view.week, collectedFrom: view.collectedFrom, fileName: view.batch.fileName, agents, code, agentNames: view.agentNames };
-    const by = (account && accountName(account)) ?? undefined;
     return { fileName: weeklyFileName(view.week, format, code), buffer: format === 'pdf' ? await weeklyPdf(file, by) : await weeklyWorkbook(file, by) };
   }
 

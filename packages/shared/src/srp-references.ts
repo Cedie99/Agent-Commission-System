@@ -4,7 +4,7 @@
  * The worksheet then prices the line with the similar item's ERIC6 brand list price for the line's channel
  * (`srpFromErpList`), per liter of the similar item’s own package of the same kind as the line’s (box, pail, drum: a
  * drum line takes its D200 drum price ÷ 200 L), on the SRP date; standard / non-standard is decided as for any other line. A reference counts from its date:
- * an earlier SO keeps the reference in force then. Kept by Sales Support (`srpref:write`).
+ * an earlier SO keeps the reference in force then. Kept by Sales Support (`pricelists:write`).
  *
  * Pure.
  */

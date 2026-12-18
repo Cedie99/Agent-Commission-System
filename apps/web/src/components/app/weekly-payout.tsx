@@ -29,7 +29,7 @@ function weekFileQuery(v: WeeklyView, code?: string) {
 
 /**
  * Download Excel / PDF of the week (paid and to pay, by Account Specialist), or of one Account Specialist's week.
- * The API names the file and prints the account's name on "Prepared by"; the files never hold actual days.
+ * The API names the file and prints the names from Settings on "Prepared by" / "Approved by"; the files never hold actual days.
  */
 function WeekFileButtons({ view: v, code, size }: { view: WeeklyView; code?: string; size?: 'sm' }) {
   const file = useMutation({

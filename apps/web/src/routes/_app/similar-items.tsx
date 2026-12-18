@@ -31,7 +31,7 @@ function SimilarItemsPage() {
   const [tab, setTab] = useState<'list' | 'todo'>('list');
   const [editing, setEditing] = useState<{ id: string | null; form: Form; title: string } | null>(null);
   const [uploading, setUploading] = useState(false);
-  const canWrite = can('srpref:write');
+  const canWrite = can('pricelists:write');
   const add = (itemCode = '') => setEditing({ id: null, form: { itemCode, referenceCode: '', effectiveFrom: SRP_REFERENCE_FROM_START, note: '' }, title: 'Add a similar item' });
   return (
     <>

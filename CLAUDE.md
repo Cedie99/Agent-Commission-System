@@ -66,8 +66,8 @@ pnpm --filter @ocs/api smoke   # end-to-end check against a running API on a fre
 - Engine only: `pnpm --filter @ocs/engine test` (or `test:watch`).
 - Golden cases: drop JSON/CSV into `packages/engine/test/golden/cases/` (format in its README).
 
-Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@ocs.local`, `finance@ocs.local`,
-`ssd@ocs.local`, `vp@ocs.local`, `as1@ocs.local` (AS-001), `ss1@ocs.local` (SS-001, Sales team) and `rsr1@ocs.local`
+Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@ocs.local` (every page), `finance@ocs.local`,
+`ssd@ocs.local` (Sales Support: only the price lists), `vp@ocs.local`, `as1@ocs.local` (AS-001), `ss1@ocs.local` (SS-001, Sales team) and `rsr1@ocs.local`
 (RSR-001, RSR team). The last three have an empty dashboard for now (their menu: Dashboard, My weeks, Statements);
 `GET /my-commission` still returns only their own commission.
 
@@ -78,9 +78,22 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   customers, pricelists, rules, TP & SC), 2 Every month (deposit report, commission worksheet), 3 Pay out (Payouts;
   statements and payments listed as "soon"), then Reference and Admin. Each item is tagged with its step number; put a new page in its stage.
 - Roles and permissions: `PERMISSIONS` in `packages/shared/src/roles.ts`, used by `@RequirePermission()` in the API and by `can()` in the web nav.
+  Admin has every permission. **Sales Support (SSD) has only `pricelists:read` / `pricelists:write`**: the Channel pricelists, Similar items
+  and Price Lists pages (versions and items, the ERIC6 import, correcting a saved price); it has no dashboard and starts on
+  the first page it may open (`firstAllowedPage` in `app-shell.tsx`). `/imports` routes check the import's type
+  (`importPermission`: PRICELIST → `pricelists:*`, the deposit report → `imports:*`) with `assertPermission`
+  (`common/auth.ts`); `@RequirePermission([...])` with a list lets any of them through first. Tests: `roles.test.ts`, `permissions.test.ts`.
 - Sign-in accounts: the Admin dashboard and the Users page (both use `components/app/user-dialogs.tsx`) / `apps/api/src/users` (Admin only).
-  An account has an optional name (shown after signing in, printed as "Prepared by" on downloaded worksheet files). Sales and RSR team accounts must be linked to a
-  person in People, and an Admin can't remove Admin from, or disable, their own account (`users/rules.ts`).
+  An account has an optional name (shown after signing in; Prepared by on downloaded worksheet files when Settings names no one) and is
+  **Admin, Finance or Sales Support only**, one role per account (the Role dropdown; `ACCOUNT_ROLES` in `roles.ts`, widest first:
+  each opens everything the next one does; the DTO refuses any other role, or two). Accounts aren't
+  linked to People: there's no Linked person box, and saving an older linked account unlinks it (an older account's
+  other roles are shown and dropped on save; one with several account roles opens with the widest). An Admin can't remove Admin from, or disable or delete, their own account (`users/rules.ts`).
+  **Deleting** (`DELETE /users/:id`) is a soft delete: `User.deletedAt` is set, roles removed, the account leaves the list and
+  can't sign in, and `AuthGuard` refuses its open session at the next request (it checks every request that the account is
+  active and not deleted, so disabling is immediate too). The row stays so the history (uploads, locks, audit log) still shows
+  its email; adding a user with the same email brings it back (`restore`, audited as `user.create`).
+  The seed still creates the Sales and RSR team dev logins below, for the hidden agent view and the smoke test.
 - Colors: the web theme (`apps/web/src/index.css`) uses the login page's palette: brand green (`primary`, `brand`,
   `brand-deep`), `gold` accents, near-black text. Use those tokens, not hex values; red/amber/green stay for status only.
 - Calendar dates are `'YYYY-MM-DD'` strings in the engine and on the wire, and `@db.Date` in the DB. Don't do timezone math.
@@ -101,7 +114,7 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   Saved prices are filtered by group (`rates/price-list-groups.ts`): read from the list names, never a list of names in code;
   every list is in exactly one group (a product line, a list with its DRO copy, or on its own). The Group and Price list
   boxes are searchable (`components/ui/search-select.tsx`).
-  Saved prices can be corrected by hand (`PUT /rates/erp-price-lists/items/:id/price`, `rates:write`): only the unit price,
+  Saved prices can be corrected by hand (`PUT /rates/erp-price-lists/items/:id/price`, `pricelists:write`): only the unit price,
   refused if the saved price changed meanwhile, with before/after in `AuditLog`, which is also where the "Edited" mark
   comes from (`rates/erp-prices.ts`).
   Never commit a real ERIC6 export: they hold customer price lists and staff names.
@@ -132,9 +145,12 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   only that agent code's lines and total (the Excel / PDF buttons in an agent code's lines panel). PDFs are made with
   pdfmake (`common/pdf.ts`, A4 landscape, its own Roboto font for the ₱ sign; it may read no other file or URL). The files
   leave out actual days (a file gets passed on). Every file ends with "Prepared by" / "Approved by" lines to sign
-  (`signatures()` in `common/pdf.ts`, `addSignatures()` in `common/xlsx.ts`): Prepared by carries the downloading
-  account's name (`accountName()` in `users/rules.ts`: `User.name`, else the linked person's name; never the email,
-  the line is left blank instead). Approved by is left blank.
+  (`signatures()` in `common/pdf.ts`, `addSignatures()` in `common/xlsx.ts`; no date lines), each with the name saved on
+  the Settings page ("Names on downloaded files", `GET/PUT /settings/file-signatures`, one `EngineSetting` row with key
+  `fileSignatures`; `settings/file-signatures.ts`). Real names live in the database only, never in code (the repo is
+  public). With no Prepared by saved, it carries the downloading account's name (`accountName()` in `users/rules.ts`:
+  `User.name`, else the linked person's name; never the email, the line is left blank instead); with no Approved by
+  saved, that line is left blank.
 - Payout register (menu "3 Pay out → Payouts", `commission:lock` to lock / reopen): Finance locks **agents** for payment
   from a month of the worksheet (By agent tab), as payout batches; their unpaid shares are saved (`CommissionPayout` /
   `CommissionPayoutShare`). A share is keyed by the invoice line (`invoiceLineKey`, the same in every upload) and role,
@@ -162,7 +178,7 @@ Dev logins (password `SEED_DEFAULT_PASSWORD`, default `ChangeMe123!`): `admin@oc
   packaging (no channel pricelist needed; items matched by `erpPriceKey`: "-O" and 2025's "-N2" codes are one product); `SO_PRICE` = the item's UNIT PRICE on its Sales Register row ÷ its Liters
   (else the line's packaging liters; PL 2026-12-14 to 12-18, now `INVOICE`); `INVOICE` = the invoice's own list (Price List column), also the fallback when
   `srpInvoiceListFallback`; else the channel pricelist. Similar items (`SrpReference`, `packages/shared/src/srp-references.ts`,
-  API `apps/api/src/rates/srp-references.ts`, page `/similar-items`, kept by Sales Support: `srpref:write`): an item with no
+  API `apps/api/src/rates/srp-references.ts`, page `/similar-items`, kept by Sales Support: `pricelists:write`): an item with no
   brand list price takes a named similar Platinum / Comet item's brand list price in the line's kind of package, per liter
   of ITS package (`similarItemSrp`), before the invoice-list fallback (`similarItem` in the worksheet context). Sales Support
   fills one column (Y / code / blank) of a downloaded sheet with guessed suggestions (`suggestSimilarItem`) and uploads it back (checked first, all or nothing). The ERIC6 Price Lists page is Set up step 4; Channel pricelists (old) is under Reference. The agent

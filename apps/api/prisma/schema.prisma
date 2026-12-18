@@ -164,6 +164,10 @@ model User {
   person       Person?    @relation(fields: [personId], references: [id])
   roles        UserRole[]
   lastLoginAt  DateTime?
+  /// When an Admin deleted the account (null: not deleted). A deleted account has no roles, can't sign in and isn't
+  /// listed, but the row stays so its email still names it in the history (uploads, locks, the audit log). Adding an
+  /// account with the same email brings it back.
+  deletedAt    DateTime?
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
   // TODO(SSO): add entraObjectId String? @unique for Microsoft Entra sign-in.

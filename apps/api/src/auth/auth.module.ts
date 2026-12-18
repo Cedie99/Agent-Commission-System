@@ -18,7 +18,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { email: dto.email }, include: { roles: true, person: true } });
     // Constant-ish time: always run bcrypt.
     const ok = await bcrypt.compare(dto.password, user?.passwordHash ?? '$2a$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinva');
-    if (!user || !ok || !user.isActive) throw new UnauthorizedException('Invalid email or password');
+    if (!user || !ok || !user.isActive || user.deletedAt) throw new UnauthorizedException('Invalid email or password');
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     const roles = user.roles.map((r) => r.roleCode as RoleCode);
     const payload: JwtPayload = { sub: user.id, email: user.email, roles, personId: user.personId };

@@ -311,45 +311,45 @@ export class SrpReferencesController {
   constructor(private readonly svc: SrpReferencesService) {}
 
   @Get()
-  @RequirePermission('srpref:read')
+  @RequirePermission('pricelists:read')
   list(@Query(new ZodPipe(ListQuery)) q: ListQuery) {
     return this.svc.list(q);
   }
 
   @Get('candidates')
-  @RequirePermission('srpref:read')
+  @RequirePermission('pricelists:read')
   candidates() {
     return this.svc.candidates();
   }
 
   @Get('template.xlsx')
-  @RequirePermission('srpref:read')
+  @RequirePermission('pricelists:read')
   async template(@Res() res: Response) {
     sendXlsx(res, 'similar-items.xlsx', await this.svc.template());
   }
 
   @Post('import')
-  @RequirePermission('srpref:write')
+  @RequirePermission('pricelists:write')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_MB * 1024 * 1024 } }))
   upload(@UploadedFile() file: Express.Multer.File | undefined, @Body(new ZodPipe(SimilarItemsUploadDto)) dto: SimilarItemsUploadDto, @CurrentUser() u: RequestUser) {
     return this.svc.upload(file, dto, u);
   }
 
   @Post()
-  @RequirePermission('srpref:write')
+  @RequirePermission('pricelists:write')
   create(@Body(new ZodPipe(SrpReferenceDto)) dto: SrpReferenceDto, @CurrentUser() u: RequestUser) {
     return this.svc.save(null, dto, u);
   }
 
   @Put(':id')
-  @RequirePermission('srpref:write')
+  @RequirePermission('pricelists:write')
   update(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(SrpReferenceDto)) dto: SrpReferenceDto, @CurrentUser() u: RequestUser) {
     return this.svc.save(id, dto, u);
   }
 
   @Delete(':id')
   @HttpCode(204)
-  @RequirePermission('srpref:write')
+  @RequirePermission('pricelists:write')
   remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
     return this.svc.remove(id, u);
   }

@@ -45,6 +45,8 @@ export interface AdminActivityView {
   action: string;
   entity: string;
   entityId: string | null;
+  /** What it was done to, in words: for a sign-in account (entity 'User'), its email. Otherwise null. */
+  subject: string | null;
   /** For run.transition: the status the run moved to. */
   toStatus: string | null;
 }
