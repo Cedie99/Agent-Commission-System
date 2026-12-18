@@ -1,12 +1,26 @@
 import { BadRequestException, Body, Controller, Get, Injectable, Module, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { canSeeConfidential, engineSettingProblem, FIELDS_BY_TYPE, IMPORT_TYPES, ImportMappingConfig, ReportAgentsDto, zIsoDate, type ImportType, type ReportAgent } from '@ocs/shared';
+import {
+  canSeeConfidential,
+  engineSettingProblem,
+  FIELDS_BY_TYPE,
+  FILE_SIGNATURES_KEY,
+  FileSignaturesDto,
+  IMPORT_TYPES,
+  ImportMappingConfig,
+  ReportAgentsDto,
+  zIsoDate,
+  type FileSignatures,
+  type ImportType,
+  type ReportAgent,
+} from '@ocs/shared';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
 import { dateFromIso, isoDate } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { ZodPipe } from '../common/zod.pipe';
+import { FILE_SIGNATURES_FROM, readFileSignatures } from './file-signatures';
 
 const SetSettingDto = z.object({ value: z.unknown(), effectiveFrom: zIsoDate, description: z.string().max(1000).optional() });
 type SetSettingDto = z.infer<typeof SetSettingDto>;
@@ -23,7 +37,8 @@ export class SettingsService {
 
   async list(user: RequestUser) {
     const rows = await this.prisma.engineSetting.findMany({
-      where: canSeeConfidential(user.roles) ? {} : { isConfidential: false },
+      // The names on downloaded files have their own card (file-signatures), not the engine's list.
+      where: { key: { not: FILE_SIGNATURES_KEY }, ...(canSeeConfidential(user.roles) ? {} : { isConfidential: false }) },
       orderBy: [{ key: 'asc' }, { effectiveFrom: 'desc' }],
     });
     return rows.map((r) => ({ id: r.id, key: r.key, value: r.value, effectiveFrom: isoDate(r.effectiveFrom), isConfidential: r.isConfidential, description: r.description }));
@@ -31,7 +46,7 @@ export class SettingsService {
 
   /** Settings are versioned: a change is a new row with its own effectiveFrom. */
   async set(key: string, dto: SetSettingDto, user: RequestUser) {
-    const prev = await this.prisma.engineSetting.findFirst({ where: { key }, orderBy: { effectiveFrom: 'desc' } });
+    const prev = key === FILE_SIGNATURES_KEY ? null : await this.prisma.engineSetting.findFirst({ where: { key }, orderBy: { effectiveFrom: 'desc' } });
     if (!prev) throw new NotFoundException(`Unknown setting ${key}`);
     // Same checks as the engine's, so a bad value is refused now instead of failing the next run.
     const problem = engineSettingProblem(key, dto.value);
@@ -49,6 +64,24 @@ export class SettingsService {
     });
     await this.audit.log({ userId: user.id, action: 'setting.set', entity: 'EngineSetting', entityId: row.id, before: prev, after: row });
     return { id: row.id, key: row.key, value: row.value, effectiveFrom: isoDate(row.effectiveFrom), isConfidential: row.isConfidential };
+  }
+
+  /** The names printed on Prepared by / Approved by in the commission worksheet's downloaded files. */
+  fileSignatures(): Promise<FileSignatures> {
+    return readFileSignatures(this.prisma);
+  }
+
+  async setFileSignatures(dto: FileSignatures, user: RequestUser): Promise<FileSignatures> {
+    const where = { key_effectiveFrom: { key: FILE_SIGNATURES_KEY, effectiveFrom: FILE_SIGNATURES_FROM } };
+    const before = await this.prisma.engineSetting.findUnique({ where });
+    const description = 'Names printed on Prepared by / Approved by in the commission worksheet’s downloaded files';
+    const row = await this.prisma.engineSetting.upsert({
+      where,
+      update: { value: dto },
+      create: { key: FILE_SIGNATURES_KEY, value: dto, effectiveFrom: FILE_SIGNATURES_FROM, description },
+    });
+    await this.audit.log({ userId: user.id, action: 'setting.set', entity: 'EngineSetting', entityId: row.id, before: before?.value ?? null, after: dto });
+    return dto;
   }
 
   listMappings(type?: ImportType) {
@@ -105,6 +138,18 @@ export class SettingsController {
   @RequirePermission('settings:confidential')
   set(@Param('key') key: string, @Body(new ZodPipe(SetSettingDto)) dto: SetSettingDto, @CurrentUser() u: RequestUser) {
     return this.settings.set(key, dto, u);
+  }
+
+  @Get('file-signatures')
+  @RequirePermission('settings:read')
+  fileSignatures() {
+    return this.settings.fileSignatures();
+  }
+
+  @Put('file-signatures')
+  @RequirePermission('commission:write')
+  setFileSignatures(@Body(new ZodPipe(FileSignaturesDto)) dto: FileSignatures, @CurrentUser() u: RequestUser) {
+    return this.settings.setFileSignatures(dto, u);
   }
 
   @Get('import-mappings')

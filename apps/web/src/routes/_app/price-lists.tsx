@@ -21,13 +21,11 @@ type Tab = 'IMPORT' | 'SAVED';
 
 function PriceListsPage() {
   const [tab, setTab] = useState<Tab>('IMPORT');
-  // Importing needs imports:read (the page itself); the saved prices need rates:read.
-  const tabs: [Tab, string][] = can('rates:read')
-    ? [
-        ['IMPORT', 'Import price lists'],
-        ['SAVED', 'Saved prices'],
-      ]
-    : [['IMPORT', 'Import price lists']];
+  // Both tabs come with the page (pricelists:read); importing and correcting a price need pricelists:write.
+  const tabs: [Tab, string][] = [
+    ['IMPORT', 'Import price lists'],
+    ['SAVED', 'Saved prices'],
+  ];
   return (
     <>
       <PageHeader title="Price Lists" description="Item prices from ERIC6. Import the Price List Item export, then search any saved price by group, price list or item, or correct one." />
@@ -47,7 +45,7 @@ function PriceListsPage() {
 
 function ImportPriceList() {
   const qc = useQueryClient();
-  const canWrite = can('imports:write');
+  const canWrite = can('pricelists:write');
   const fileRef = useRef<HTMLInputElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const upload = useMutation({
@@ -146,7 +144,7 @@ function groupOptions(lists: ErpPriceListSummary[]): SearchOption[] {
 const startFilters = (): Filters => ({ group: '', priceList: '', q: '', asOf: todayIso() });
 
 function SavedPrices() {
-  const canEdit = can('rates:write');
+  const canEdit = can('pricelists:write');
   // What is typed, and what was last searched: nothing changes until Search (or Enter).
   const [draft, setDraft] = useState(startFilters);
   const [applied, setApplied] = useState(draft);

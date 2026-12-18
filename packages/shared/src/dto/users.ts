@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { ROLE_CODES, type RoleCode } from '../enums';
+import type { RoleCode } from '../enums';
+import { ACCOUNT_ROLES } from '../roles';
 
 const password = z.string().min(8, 'Use at least 8 characters').max(200);
 
@@ -14,8 +15,12 @@ export const CreateUserDto = z.object({
     .nullish()
     .transform((s) => s || null),
   password,
-  roles: z.array(z.enum(ROLE_CODES)).min(1, 'Pick at least one role'),
-  personId: z.string().uuid().nullable().optional(),
+  /** Admin, Finance or Sales Support only (ACCOUNT_ROLES). An account isn't linked to a person. */
+  /** One role per account (the role dropdown). Each opens everything the next one does: Admin > Finance > Sales Support. */
+  roles: z
+    .array(z.enum(ACCOUNT_ROLES, { errorMap: () => ({ message: 'An account can only be Admin, Finance or Sales Support' }) }))
+    .min(1, 'Pick a role')
+    .max(1, 'An account has one role'),
   isActive: z.boolean().default(true),
 });
 export type CreateUserDto = z.infer<typeof CreateUserDto>;

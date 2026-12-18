@@ -6,7 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Download } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { ImportBatchView, ImportRowError, ImportType } from '@ocs/shared';
+import { importPermission, type ImportBatchView, type ImportRowError, type ImportType } from '@ocs/shared';
 import { ListPrice, Peso, Qty, StatusBadge } from '@/components/app/format';
 import { Button } from '@/components/ui/button';
 import { DataTable, Pager } from '@/components/ui/data-table';
@@ -58,7 +58,6 @@ export async function sendImportFile(type: ImportType, input: HTMLInputElement |
 /** One import's rows, with Commit / Discard. Give it key={batchId} so each import starts on its first page. */
 export function ImportPreview({ batchId }: { batchId: string | null }) {
   const qc = useQueryClient();
-  const canWrite = can('imports:write');
   const [filter, setFilter] = useState<Filter>('all');
   const [page, setPage] = useState(1);
 
@@ -141,7 +140,8 @@ export function ImportPreview({ batchId }: { batchId: string | null }) {
             <Button variant="outline" size="sm" onClick={() => void download(`/imports/${b.id}/error-report`, 'errors.xlsx')} disabled={!ready || (b.errorCount === 0 && b.duplicateCount === 0)}>
               <Download /> Error report
             </Button>
-            {canWrite && b.status === 'VALIDATED' && (
+            {/* A price list import is Sales Support's; a deposit report import is Finance's (importPermission). */}
+            {can(importPermission(b.type, 'write')) && b.status === 'VALIDATED' && (
               <>
                 <Button variant="outline" size="sm" onClick={() => action.mutate('discard')} disabled={action.isPending}>
                   Discard

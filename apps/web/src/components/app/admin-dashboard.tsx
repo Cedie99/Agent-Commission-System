@@ -1,6 +1,6 @@
 /**
  * The Admin dashboard: a welcome banner with the two everyday actions (create a user, change a password),
- * the system at a glance, every edit page, the latest uploads and the latest changes. Each part says what it's for.
+ * the system at a glance, the Admin pages in one row, then the latest uploads beside the latest changes. Each part says what it's for.
  * Commission (runs, exceptions, commission totals) is hidden for now; GET /admin/overview still returns it.
  */
 import { Link } from '@tanstack/react-router';
@@ -24,7 +24,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useState } from 'react';
-import { commissionTeam, isPayeeScoped, type AdminActivityView, type AdminOverviewView, type ImportBatchView } from '@ocs/shared';
+import { ACCOUNT_ROLES, type AdminActivityView, type AdminOverviewView, type ImportBatchView, type RoleCode } from '@ocs/shared';
 import { LatestImportsCard } from '@/components/app/latest-imports';
 import { StatTile } from '@/components/app/stat-tile';
 import { PasswordDialog, UserDialog, useUsers } from '@/components/app/user-dialogs';
@@ -70,6 +70,7 @@ const ACTION_LABELS: Record<string, string> = {
   'user.create': 'Added a sign-in account',
   'user.update': 'Updated a sign-in account',
   'user.password': 'Changed a password',
+  'user.delete': 'Deleted a sign-in account',
 };
 const activityLabel = (a: AdminActivityView) => (a.action === 'run.transition' ? (TRANSITION_LABELS[a.toStatus ?? ''] ?? 'Changed a run') : (ACTION_LABELS[a.action] ?? a.action));
 /** Icon for an audit action, by the part before the dot ('user.create' → user). */
@@ -104,30 +105,30 @@ export function AdminDashboard() {
         {overview.error ? <Alert>{overview.error.message}</Alert> : <AtAGlance view={v} />}
       </section>
 
-      <div className="grid gap-6 xl:grid-cols-[3fr_2fr]">
-        <section>
-        <SectionTitle title="Latest uploads" text="ERIC6 files people uploaded, newest first, and the report month each one produced." />
-        <LatestImportsCard />
+      <section>
+        <SectionTitle title="Go to" text="The pages where Admin changes what the system uses. Each one opens its own page." />
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {FEATURES.map((f) => (
+            <Link key={f.to} to={f.to} className="group flex items-start gap-3 rounded-lg border border-border bg-card p-4 shadow-[0_1px_2px_rgba(16,24,40,0.04)] transition hover:-translate-y-px hover:border-brand/30 hover:shadow-md">
+              <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-brand/8 text-brand transition group-hover:bg-brand group-hover:text-white">
+                <f.icon className="size-[18px]" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-[13.5px] font-semibold">{f.label}</span>
+                  <ChevronRight className="size-4 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-brand" />
+                </span>
+                <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{f.text}</span>
+              </span>
+            </Link>
+          ))}
+        </div>
       </section>
 
-      <section>
-          <SectionTitle title="Edit features" text="Change the data and rules the system uses. Each one opens its own page." />
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-2">
-            {FEATURES.map((f) => (
-              <Link key={f.to} to={f.to} className="group flex items-start gap-3 rounded-lg border border-border bg-card p-3.5 shadow-[0_1px_2px_rgba(16,24,40,0.04)] transition hover:border-brand/30 hover:shadow-md">
-                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-brand/8 text-brand">
-                  <f.icon className="size-[18px]" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center justify-between gap-2">
-                    <span className="text-[13.5px] font-semibold">{f.label}</span>
-                    <ChevronRight className="size-4 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-brand" />
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{f.text}</span>
-                </span>
-              </Link>
-            ))}
-          </div>
+      <div className="grid items-start gap-6 xl:grid-cols-[3fr_2fr]">
+        <section>
+          <SectionTitle title="Latest uploads" text="ERIC6 files people uploaded, newest first, and the report month each one produced." />
+          <LatestImportsCard title="Deposit reports and price lists" />
         </section>
 
         <section>
@@ -136,15 +137,18 @@ export function AdminDashboard() {
             {!v && <p className="py-3 text-[13px] text-muted-foreground">Loading…</p>}
             {v && v.activity.length === 0 && <p className="py-3 text-[13px] text-muted-foreground">No activity yet.</p>}
             <ul className="divide-y divide-border">
-              {v?.activity.slice(0, 5).map((a, i) => {
+              {v?.activity.slice(0, 6).map((a, i) => {
                 const Icon = ACTIVITY_ICONS[a.action.split('.')[0] ?? ''] ?? History;
                 return (
                   <li key={`${a.at}-${i}`} className="flex items-center gap-3 py-2.5">
-                    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground">
+                    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-brand/8 text-brand">
                       <Icon className="size-3.5" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium">{activityLabel(a)}</div>
+                      <div className="truncate text-[13px] font-medium">
+                        {activityLabel(a)}
+                        {a.subject && <span className="font-normal text-muted-foreground">: {a.subject}</span>}
+                      </div>
                       <div className="truncate text-xs text-muted-foreground">by {a.userEmail ?? 'the system'}</div>
                     </div>
                     <time dateTime={a.at} title={fmtDateTime(a.at)} className="shrink-0 text-xs text-muted-foreground">
@@ -237,7 +241,8 @@ function AtAGlance({ view: v }: { view: AdminOverviewView | undefined }) {
   }
 
   const active = (users.data ?? []).filter((u) => u.isActive);
-  const team = active.filter((u) => commissionTeam(u.roles) !== null && isPayeeScoped(u.roles)).length;
+  const withRole = (r: RoleCode) => active.filter((u) => u.roles.includes(r)).length;
+  const other = active.filter((u) => !u.roles.some((r) => (ACCOUNT_ROLES as readonly RoleCode[]).includes(r))).length;
   const disabled = (users.data?.length ?? 0) - active.length;
   const reports = (deposits.data ?? []).filter((b) => b.reportStats);
   const failed = (deposits.data ?? []).filter((b) => b.status === 'FAILED').length;
@@ -269,7 +274,7 @@ function AtAGlance({ view: v }: { view: AdminOverviewView | undefined }) {
           icon={UserCog}
           label="Active accounts"
           value={users.isLoading ? '…' : String(active.length)}
-          sub={`${team} Sales and RSR team · ${active.length - team} staff${disabled > 0 ? ` · ${disabled} disabled` : ''}`}
+          sub={`${withRole('ADMIN')} Admin · ${withRole('FINANCE')} Finance · ${withRole('SSD')} Sales Support${other > 0 ? ` · ${other} older` : ''}${disabled > 0 ? ` · ${disabled} disabled` : ''}`}
         />
       </Link>
     </div>

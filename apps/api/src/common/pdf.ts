@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { Response } from 'express';
 import pdfmake from 'pdfmake';
 import { sendFile } from './send-file';
+import type { SignatureNames } from './signature-names';
 
 const FONT_DIR = join(dirname(require.resolve('pdfmake/package.json')), 'fonts', 'Roboto');
 const FONTS = {
@@ -70,9 +71,10 @@ export function pdfDocument(opts: { title: string; footer: string; content: PdfC
     info: { title: opts.title, creator: 'Agent Commission System' },
     defaultStyle: { font: 'Roboto', fontSize: 7 },
     styles: {
-      title: { fontSize: 14, bold: true },
-      sub: { fontSize: 9, margin: [0, 2, 0, 0] },
-      note: { fontSize: 7, color: GREY, margin: [0, 2, 0, 0] },
+      // The heading (title, the line under it and its note) is centered on the page.
+      title: { fontSize: 14, bold: true, alignment: 'center' },
+      sub: { fontSize: 9, margin: [0, 2, 0, 0], alignment: 'center' },
+      note: { fontSize: 7, color: GREY, margin: [0, 2, 0, 0], alignment: 'center' },
       h2: { fontSize: 10, bold: true, margin: [0, 10, 0, 4] },
     },
     footer: (page: number, pages: number) => ({
@@ -86,27 +88,28 @@ export function pdfDocument(opts: { title: string; footer: string; content: PdfC
 }
 
 /**
- * "Prepared by" and "Approved by" at the end of a document, each with a line to sign on (signature over printed name)
- * and a date. Kept together on one page. `preparedBy` (the name of the account that downloaded the file) is printed on
- * the Prepared by line, leaving room to sign over it; the approver writes their own.
+ * "Prepared by" and "Approved by" at the end of a document, side by side in the middle of the page, each with a line to
+ * sign on (signature over printed name). Kept together on one page. Each name (Settings → Names on downloaded files;
+ * see settings/file-signatures.ts) is printed centered on its line, leaving room to sign over it; a missing name leaves
+ * the line blank to write on.
  */
-export function signatures(preparedBy?: string): PdfContent {
+export function signatures(names: SignatureNames = {}): PdfContent {
   const block = (label: string, name?: string) => ({
     width: 210,
     stack: [
       { text: label, bold: true },
-      // The printed name sits on the line; 26 points above it are left to sign in.
-      { text: name ?? ' ', bold: true, fontSize: 9, margin: [0, 26, 0, 1] },
+      // The printed name sits centered on the line; 26 points above it are left to sign in.
+      { text: name ?? ' ', bold: true, fontSize: 9, alignment: 'center', margin: [0, 26, 0, 1] },
       { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 210, y2: 0, lineWidth: 0.6 }] },
-      { text: 'Signature over printed name', color: GREY, margin: [0, 3, 0, 0] },
-      { text: 'Date: ________________________', margin: [0, 14, 0, 0] },
+      { text: 'Signature over printed name', color: GREY, alignment: 'center', margin: [0, 3, 0, 0] },
     ],
   });
   return {
     unbreakable: true,
     margin: [0, 32, 0, 0],
     fontSize: 8,
-    stack: [{ columns: [block('Prepared by:', preparedBy), block('Approved by:'), { width: '*', text: '' }], columnGap: 70 }],
+    // The '*' columns on both sides share the room left, which centers the pair.
+    stack: [{ columns: [{ width: '*', text: '' }, block('Prepared by:', names.preparedBy), block('Approved by:', names.approvedBy), { width: '*', text: '' }], columnGap: 70 }],
   };
 }
 

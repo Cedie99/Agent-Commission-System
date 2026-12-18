@@ -104,7 +104,7 @@ Rules, following the workbook's own lookups:
    products in the September workbook, e.g. 953 PL ₱139/L), that typed price is used (and flagged in the preview).
    A blank price is never read as ₱0: the line goes on hold instead.
    **After the first upload the app is the master** (Finance no longer maintains the workbook's lists): on the
-   Channel pricelists page Finance adds a **new version from a date** (a copy of an existing version, or empty) and changes
+   Channel pricelists page Finance or Sales Support (whose account opens only the price list pages) adds a **new version from a date** (a copy of an existing version, or empty) and changes
    the prices that change, or adds, changes and removes a product in a version. A change made in place re-prices every
    month that version covers, since the worksheet is computed when read; a price change from a date is a new
    version. Liters per package come from the packaging table of the rules in force on the version's date, as on
@@ -203,10 +203,11 @@ month of a deposit collection upload: one line per report line (excluded lines l
   the weekly files). A code that matches nobody shows alone ("not in People" on the page); the file names keep the code.
   Every file leaves out the days to collect, because they reveal the grace period and a file is easily passed on; the
   term is there. Every file ends with **Prepared by** and **Approved by**, each with a line to sign (signature over
-  printed name) and a date: under the table on each Excel sheet, and at the end of each PDF. Prepared by has the name
-  of the account that downloaded the file printed on its line (the Name an Admin gives the account on the Users page;
-  without one, the linked person's name; never the email: with no name, the line is left blank to write on). Approved
-  by is left blank for the approver to sign and write their name. The dates are left to fill in when signing. The PDFs
+  printed name), no date lines, side by side in the middle: under the table on each Excel sheet, and at the end of each
+  PDF. The files' titles, and the PDFs' summary figures (Total commission and the rest), are centered too. Each line has a name printed on it (centered), set by Finance or Admin on the Settings page (**Names on downloaded files**). With no Prepared by set,
+  it has the name of the account that downloaded the file (the Name an Admin gives the account on the Users page;
+  without one, the linked person's name; never the email: with no name, the line is left blank to write on). With no
+  Approved by set, that line is left blank for the approver to sign and write their name. The PDFs
   say when they were prepared: the worksheet is computed when read, so later data changes aren't in a file already
   saved. Paying out (by Finance's payout schedule) isn't built yet: this is the month as
   computed.
@@ -276,7 +277,7 @@ being paid twice, and lets Finance pay **agent by agent**.
   Account Specialist's lines panel (with `code`), save the week before or after locking, in the same WEEKLY COMMISSION
   layout: each Account Specialist's lines collected in the range, **to pay and already paid** (a Status column), their
   totals, then To pay / Already paid / Grand total. Lines on hold pay nothing and aren't listed; actual days are left out.
-  They end like the worksheet files with Prepared by (the downloading account's name) and Approved by. The Payouts page is the register
+  They end like the worksheet files with Prepared by and Approved by (the names from Settings). The Payouts page is the register
   (By month, payout batches, export, reopen); nothing is locked there. The same share can't be paid by a weekly and a monthly batch: one payment per invoice line and role.
 - **Possibly paid before.** ERIC6 may show the same invoice line with different details in a later upload (customer
   renamed, quantity or amount corrected), so its key changes. If a share was paid on a line with the **same invoice no.,

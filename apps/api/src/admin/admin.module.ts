@@ -21,7 +21,8 @@ export class AdminService {
         select: { id: true, runType: true, periodStart: true, periodEnd: true, status: true, totals: true },
       }),
       this.prisma.exceptionItem.groupBy({ by: ['code'], where: { status: 'OPEN' }, _count: { _all: true } }),
-      // Only to name who did what in the activity feed; the dashboard lists accounts from GET /users.
+      // Only to name who did what, and which account it was done to, in the activity feed (deleted accounts too);
+      // the dashboard lists accounts from GET /users.
       this.prisma.user.findMany({ select: { id: true, email: true } }),
       this.prisma.auditLog.findMany({
         where: { NOT: ROUTE_ACTIONS },
@@ -57,6 +58,7 @@ export class AdminService {
           action: e.action,
           entity: e.entity,
           entityId: e.entityId,
+          subject: e.entity === 'User' && e.entityId ? (emails.get(e.entityId) ?? null) : null,
           toStatus: e.action === 'run.transition' && typeof to === 'string' ? to : null,
         };
       }),

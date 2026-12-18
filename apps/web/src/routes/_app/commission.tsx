@@ -175,7 +175,7 @@ function WorksheetPage() {
                 variant="outline"
                 onClick={() => save('xlsx')}
                 disabled={cantSave}
-                title="Save this month as an Excel file: totals by agent code and every line, without the days to collect. Ends with Prepared by (your account's name) and Approved by."
+                title="Save this month as an Excel file: totals by agent code and every line, without the days to collect. Ends with Prepared by and Approved by, with the names from Settings."
               >
                 <Download />
                 {saving('xlsx') ? 'Preparing…' : 'Download Excel'}
@@ -184,7 +184,7 @@ function WorksheetPage() {
                 variant="outline"
                 onClick={() => save('pdf')}
                 disabled={cantSave}
-                title="Save this month as a PDF to print or send: totals by agent code, then every line, without the days to collect. Ends with Prepared by and Approved by."
+                title="Save this month as a PDF to print or send: totals by agent code, then every line, without the days to collect. Ends with Prepared by and Approved by, with the names from Settings."
               >
                 <FileText />
                 {saving('pdf') ? 'Preparing…' : 'Download PDF'}
@@ -708,7 +708,7 @@ function AgentLines({ payee, view, onClose }: { payee: WorksheetPayeeTotal; view
     view.batch && view.month && file.mutate({ format, batchId: view.batch.id, month: view.month, payee: { role: payee.role, code: payee.code } });
   const saving = (format: FileRequest['format']) => file.isPending && file.variables.format === format;
   const paidCount = all.filter((r) => r.paid).length;
-  const fileHelp = `only ${payee.code}'s lines and total for ${monthLabel(view.month ?? '')}, without the days to collect, to print or send. Ends with Prepared by (your account's name) and Approved by.`;
+  const fileHelp = `only ${payee.code}'s lines and total for ${monthLabel(view.month ?? '')}, without the days to collect, to print or send. Ends with Prepared by and Approved by, with the names from Settings.`;
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()} title={`${codeAndName(view.agentNames, payee.code)} · ${ROLE_LABELS[payee.role]}`} description={`${plural(all.length, 'line')} · ${monthLabel(view.month ?? '')}`} width="max-w-5xl">
       <div className="mb-3 flex flex-wrap items-start gap-2">

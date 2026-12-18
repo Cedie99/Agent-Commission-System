@@ -1,20 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import { accountName, accountProblem } from '../src/users/rules';
+import { CreateUserDto, UpdateUserDto } from '@ocs/shared';
+import { accountName, accountProblem, deleteProblem } from '../src/users/rules';
 
-const person = '11111111-1111-1111-1111-111111111111';
+const account = { email: 'new@ocs.local', name: null, password: 'longenough', isActive: true };
 
 describe('account rules', () => {
-  it('requires Sales and RSR team accounts to be linked to a person', () => {
-    for (const role of ['AS', 'SS', 'SM', 'NSM', 'VP', 'RSR', 'RSRM'] as const) {
-      expect(accountProblem({ roles: [role], personId: null, isActive: true }, { isSelf: false })).toMatch(/linked to a person/);
-      expect(accountProblem({ roles: [role], personId: person, isActive: true }, { isSelf: false })).toBeNull();
+  it('offers only Admin, Finance and Sales Support', () => {
+    for (const role of ['ADMIN', 'FINANCE', 'SSD'] as const) {
+      expect(CreateUserDto.safeParse({ ...account, roles: [role] }).success).toBe(true);
     }
+    for (const role of ['AS', 'SS', 'SM', 'NSM', 'VP', 'RSR', 'RSRM', 'SUPPORT']) {
+      const r = UpdateUserDto.safeParse({ ...account, roles: [role] });
+      expect(r.success).toBe(false);
+      expect(r.error?.issues[0]?.message).toMatch(/Admin, Finance or Sales Support/);
+    }
+    expect(CreateUserDto.safeParse({ ...account, roles: [] }).error?.issues[0]?.message).toBe('Pick a role');
   });
 
-  it('lets staff accounts exist without a person', () => {
-    for (const role of ['ADMIN', 'FINANCE', 'SSD', 'SUPPORT'] as const) {
-      expect(accountProblem({ roles: [role], isActive: true }, { isSelf: false })).toBeNull();
-    }
+  it('gives an account one role (the role dropdown)', () => {
+    const r = CreateUserDto.safeParse({ ...account, roles: ['ADMIN', 'FINANCE'] });
+    expect(r.success).toBe(false);
+    expect(r.error?.issues[0]?.message).toBe('An account has one role');
+    expect(UpdateUserDto.safeParse({ ...account, roles: ['FINANCE', 'SSD'] }).success).toBe(false);
+  });
+
+  it('links no account to a person', () => {
+    const r = CreateUserDto.parse({ ...account, roles: ['FINANCE'], personId: '11111111-1111-1111-1111-111111111111' });
+    expect(r).not.toHaveProperty('personId');
   });
 
   it("stops an Admin from locking themselves out", () => {
@@ -23,6 +35,13 @@ describe('account rules', () => {
     expect(accountProblem({ roles: ['ADMIN', 'FINANCE'], isActive: true }, { isSelf: true })).toBeNull();
     // Another Admin can still be changed or disabled.
     expect(accountProblem({ roles: ['FINANCE'], isActive: false }, { isSelf: false })).toBeNull();
+  });
+});
+
+describe('deleting an account', () => {
+  it("never lets an Admin delete their own account, so an Admin always remains", () => {
+    expect(deleteProblem({ isSelf: true })).toMatch(/your own account/);
+    expect(deleteProblem({ isSelf: false })).toBeNull();
   });
 });
 

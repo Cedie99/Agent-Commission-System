@@ -5,7 +5,7 @@
  *    and why a line is on hold (fewer columns than the Excel file, so it fits the page).
  *  - One agent code: its total by commission type, then the lines that pay it and its share of each.
  * Like the Excel files, they leave out actual days (they reveal the confidential grace period); the term is there.
- * Both end with "Prepared by" (with the name of the account that downloaded it) and "Approved by" lines to sign.
+ * Both end with "Prepared by" and "Approved by" lines to sign, with the names from Settings (signatures in common/pdf.ts).
  */
 import {
   COMMISSION_COMPONENTS,
@@ -22,6 +22,7 @@ import {
 } from '@ocs/shared';
 import { GREY, pdfDocument, pdfTable, renderPdf, signatures, type PdfCell, type PdfContent } from '../common/pdf';
 import { extraName, monthTitle, nameOf, payeeLines, ROLE_LABELS, withName, type PayeeKey } from './worksheet-export';
+import type { SignatureNames } from '../common/signature-names';
 
 const SHORT: Record<CommissionComponent, string> = { VOLUME: 'Volume', PRICE: 'Price', LESS_TP: 'Less TP', FLOOR: 'Floor', SASI: 'SASI', AMSI: 'AMSI', TP: 'TP', SC: 'SC' };
 
@@ -32,8 +33,16 @@ export const shortDate = (iso: string) => `${iso.slice(5, 7)}-${iso.slice(8, 10)
 /** Manila time, as Finance reads it, wherever the server runs. */
 export const prepared = (at: Date) => new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' }).format(at);
 
-export const tile = (label: string, value: string, width: number | '*' = '*') => ({ width, stack: [{ text: label, color: GREY }, { text: value, fontSize: 11, bold: true }] });
-export const tiles = (items: PdfContent[]) => ({ columns: items, columnGap: 10, margin: [0, 10, 0, 0] });
+/** A summary figure: its label over its value, both centered in the tile. */
+export const tile = (label: string, value: string, width: number = 95) => ({
+  width,
+  stack: [
+    { text: label, color: GREY, alignment: 'center' },
+    { text: value, fontSize: 11, bold: true, alignment: 'center' },
+  ],
+});
+/** The row of summary figures, centered on the page: the '*' columns on both sides share the room left. */
+export const tiles = (items: PdfContent[]) => ({ columns: [{ width: '*', text: '' }, ...items, { width: '*', text: '' }], columnGap: 10, margin: [0, 10, 0, 0] });
 
 /** The code paid on a line, the person's name under it when known, then the amount (blank when nobody is). */
 function paid(code: string | null, payout: string, names?: Record<string, string>): PdfCell {
@@ -49,9 +58,9 @@ function onHold(l: WorksheetLine): string {
   return parts.join('\n');
 }
 
-/** Who downloaded the file (their account's name, printed on Prepared by) and when. */
+/** The names on Prepared by / Approved by (settings/file-signatures.ts), and when the file was made. */
 export interface Prepared {
-  by?: string;
+  by?: SignatureNames;
   at?: Date;
 }
 
@@ -165,5 +174,5 @@ export function agentPdfDefinition(v: WorksheetView, p: PayeeKey, { by, at = new
   return pdfDocument({ title: `Commission ${p.code} ${month}`, footer: `${withName(v.agentNames, p.code)} (${p.role}) · ${month}`, content });
 }
 
-export const worksheetPdf = (v: WorksheetView, preparedBy?: string) => renderPdf(worksheetPdfDefinition(v, { by: preparedBy }));
-export const agentPdf = (v: WorksheetView, p: PayeeKey, preparedBy?: string) => renderPdf(agentPdfDefinition(v, p, { by: preparedBy }));
+export const worksheetPdf = (v: WorksheetView, names?: SignatureNames) => renderPdf(worksheetPdfDefinition(v, { by: names }));
+export const agentPdf = (v: WorksheetView, p: PayeeKey, names?: SignatureNames) => renderPdf(agentPdfDefinition(v, p, { by: names }));

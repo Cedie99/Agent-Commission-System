@@ -52,7 +52,7 @@ import { PrismaService } from '../common/prisma.service';
 import { sendPdf } from '../common/pdf';
 import { sendXlsx } from '../common/xlsx';
 import { ZodPipe } from '../common/zod.pipe';
-import { accountName } from '../users/rules';
+import { signatureNames } from '../settings/file-signatures';
 import { agentFileName, agentWorkbook, worksheetFileName, worksheetWorkbook, type FileFormat } from './worksheet-export';
 import { agentPdf, worksheetPdf } from './worksheet-pdf';
 import { describeShare, paidSharesOf, PAYOUT_INCLUDE, payoutBatchViews } from './payout-lock';
@@ -366,14 +366,13 @@ export class WorksheetService {
 
   /**
    * The upload and month asked for (the page's) as an Excel or PDF file, or only one agent code's lines and total
-   * when `role` and `code` are given: see worksheet-export.ts and worksheet-pdf.ts. "Prepared by" carries the name of
-   * the account downloading it (accountName: its name, else its linked person's); with neither, the line is left blank
-   * (never the email).
+   * when `role` and `code` are given: see worksheet-export.ts and worksheet-pdf.ts. "Prepared by" and "Approved by"
+   * carry the names saved on the Settings page; with no Prepared by saved, the downloading account's name (never the
+   * email; signatureNames in settings/file-signatures.ts). A missing name leaves its line blank.
    */
   async exportFile(q: WorksheetExportQuery, format: FileFormat, user: RequestUser): Promise<{ fileName: string; buffer: Buffer }> {
-    const [v, account] = await Promise.all([this.view(q), this.prisma.user.findUnique({ where: { id: user.id }, include: { person: true } })]);
+    const [v, by] = await Promise.all([this.view(q), signatureNames(this.prisma, user.id)]);
     if (!v.month) throw new NotFoundException('There are no commission worksheet lines to download');
-    const by = (account && accountName(account)) ?? undefined;
     if (q.role && q.code) {
       const p = v.summary.payees.find((x) => x.role === q.role && x.code === q.code);
       if (!p) throw new NotFoundException(`${q.code} isn't paid as ${q.role} in ${reportSheetName(v.month)}`);

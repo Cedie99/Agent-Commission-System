@@ -358,45 +358,45 @@ export class ListsController {
   constructor(private readonly svc: ListsService) {}
 
   @Get('channel-pricelists')
-  @RequirePermission('masterdata:read')
+  @RequirePermission('pricelists:read')
   pricelists() {
     return this.svc.pricelists();
   }
 
   @Get('channel-pricelists/:id/items')
-  @RequirePermission('masterdata:read')
+  @RequirePermission('pricelists:read')
   items(@Param('id', ParseUUIDPipe) id: string, @Query(new ZodPipe(ItemsQuery)) q: z.infer<typeof ItemsQuery>) {
     return this.svc.pricelistItems(id, q);
   }
 
   @Post('channel-pricelists')
-  @RequirePermission('masterdata:write')
+  @RequirePermission('pricelists:write')
   createPricelist(@Body(new ZodPipe(CreatePricelistDto)) dto: CreatePricelistDto, @CurrentUser() u: RequestUser) {
     return this.svc.createPricelist(dto, u);
   }
 
   @Delete('channel-pricelists/:id')
   @HttpCode(204)
-  @RequirePermission('masterdata:write')
+  @RequirePermission('pricelists:write')
   deletePricelist(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
     return this.svc.deletePricelist(id, u);
   }
 
   @Post('channel-pricelists/:id/items')
-  @RequirePermission('masterdata:write')
+  @RequirePermission('pricelists:write')
   addItem(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(PricelistItemDto)) dto: PricelistItemDto, @CurrentUser() u: RequestUser) {
     return this.svc.addPricelistItem(id, dto, u);
   }
 
   @Put('channel-pricelists/:id/items/:itemId')
-  @RequirePermission('masterdata:write')
+  @RequirePermission('pricelists:write')
   updateItem(@Param('id', ParseUUIDPipe) id: string, @Param('itemId', ParseUUIDPipe) itemId: string, @Body(new ZodPipe(PricelistItemDto)) dto: PricelistItemDto, @CurrentUser() u: RequestUser) {
     return this.svc.updatePricelistItem(id, itemId, dto, u);
   }
 
   @Delete('channel-pricelists/:id/items/:itemId')
   @HttpCode(204)
-  @RequirePermission('masterdata:write')
+  @RequirePermission('pricelists:write')
   deleteItem(@Param('id', ParseUUIDPipe) id: string, @Param('itemId', ParseUUIDPipe) itemId: string, @CurrentUser() u: RequestUser) {
     return this.svc.deletePricelistItem(id, itemId, u);
   }

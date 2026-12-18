@@ -27,7 +27,8 @@ import {
 } from '@ocs/shared';
 import ExcelJS from 'exceljs';
 import { dateFromIso } from '../common/convert';
-import { ACCOUNTING, addSignatures, DATE, excelNumber } from '../common/xlsx';
+import { ACCOUNTING, addSignatures, centerAcross, DATE, excelNumber } from '../common/xlsx';
+import type { SignatureNames } from '../common/signature-names';
 
 const FONT: Partial<ExcelJS.Font> = { name: 'Arial', size: 10 };
 const LITERS = '#,##0.00';
@@ -95,11 +96,15 @@ const cell = (kind: Kind, v: string | number | null): ExcelJS.CellValue => {
 };
 const FORMATS: Partial<Record<Kind, string>> = { date: DATE, money: ACCOUNTING, liters: LITERS };
 
-/** A sheet: optional title lines (bold, the first larger), then the table with its header frozen and filtered. */
+/** A sheet: optional title lines (bold, the first larger, centered over the table), then the table with its header frozen and filtered. */
 function addSheet<T>(wb: ExcelJS.Workbook, name: string, columns: Column<T>[], rows: readonly T[], title: readonly string[] = []): ExcelJS.Worksheet {
   const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: title.length + 1 }] });
   ws.columns = columns.map((c) => ({ width: c.width }));
-  title.forEach((t, i) => (ws.addRow([t]).getCell(1).font = { ...FONT, bold: true, size: i === 0 ? 13 : 11 }));
+  title.forEach((t, i) => {
+    const row = ws.addRow([t]);
+    row.getCell(1).font = { ...FONT, bold: true, size: i === 0 ? 13 : 11 };
+    centerAcross(ws, row.number, 1, columns.length);
+  });
   const header = ws.addRow(columns.map((c) => c.header));
   header.eachCell((c) => {
     c.font = { ...FONT, bold: true };
@@ -158,8 +163,8 @@ const lineColumns = (names: Record<string, string> | undefined): Column<Workshee
   { header: 'Resolved, with reason', width: 40, kind: 'text', value: (l) => l.resolution?.reason ?? null },
 ];
 
-/** Builds the .xlsx for a computed worksheet month. `preparedBy`: the downloading account's name, printed on Prepared by. */
-export async function worksheetWorkbook(v: WorksheetView, preparedBy?: string): Promise<Buffer> {
+/** Builds the .xlsx for a computed worksheet month. `names`: printed on Prepared by / Approved by (settings/file-signatures.ts). */
+export async function worksheetWorkbook(v: WorksheetView, names?: SignatureNames): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   type AgentRow = { code: string; paidAs: string; lines: number | null; components: Partial<Record<string, string>>; amount: string; total?: true };
   const agentRows: AgentRow[] = [
@@ -180,9 +185,9 @@ export async function worksheetWorkbook(v: WorksheetView, preparedBy?: string): 
     agentRows,
   );
   agents.lastRow!.font = { ...FONT, bold: true };
-  addSignatures(agents, FONT, preparedBy);
+  addSignatures(agents, FONT, names);
 
-  addSignatures(addSheet(wb, LINES_SHEET, lineColumns(v.agentNames), v.lines), FONT, preparedBy);
+  addSignatures(addSheet(wb, LINES_SHEET, lineColumns(v.agentNames), v.lines), FONT, names);
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
@@ -190,7 +195,7 @@ export async function worksheetWorkbook(v: WorksheetView, preparedBy?: string): 
 const sheetName = (name: string) => name.replace(/[\\/?*[\]:]/g, '-').replace(/^'+|'+$/g, '').slice(0, 31);
 
 /** One agent code's lines and total for the month (its lines panel → Excel). */
-export async function agentWorkbook(v: WorksheetView, p: PayeeKey, preparedBy?: string): Promise<Buffer> {
+export async function agentWorkbook(v: WorksheetView, p: PayeeKey, names?: SignatureNames): Promise<Buffer> {
   type Row = { line: WorksheetLine | null; liters: string; totalSales: string; components: ComponentAmounts; amount: string };
   const lines = payeeLines(v, p);
   const rows: Row[] = [
@@ -226,6 +231,6 @@ export async function agentWorkbook(v: WorksheetView, p: PayeeKey, preparedBy?: 
     [`COMMISSION ${reportSheetName(v.month ?? '')}`, `${withName(v.agentNames, p.code)} · ${ROLE_LABELS[p.role]} (${p.role})`],
   );
   ws.lastRow!.font = { ...FONT, bold: true };
-  addSignatures(ws, FONT, preparedBy);
+  addSignatures(ws, FONT, names);
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
