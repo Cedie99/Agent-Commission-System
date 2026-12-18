@@ -59,12 +59,14 @@ const view: WorksheetView = {
   agentNames: { 'AGENT A': 'Juana Example' },
 };
 
-/** An invented name, as the downloading account would have it. */
+/** Invented names, as saved on the Settings page (Names on downloaded files). */
 const PREPARER = 'Sample Preparer';
+const APPROVER = 'Sample Approver';
+const NAMES = { preparedBy: PREPARER, approvedBy: APPROVER };
 
 async function read(file?: Buffer) {
   const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(file ?? (await worksheetWorkbook(view, PREPARER)));
+  await wb.xlsx.load(file ?? (await worksheetWorkbook(view, NAMES)));
   /** The sheet's rows; the table is those before the first empty row, the signature lines come after. */
   const all = (name: string) => {
     const out: { n: number; values: ExcelJS.CellValue[] }[] = [];
@@ -133,26 +135,40 @@ describe('commission worksheet Excel file', () => {
     expect(held[col('Total commission')]).toBe(0);
   });
 
-  it('ends every sheet with Prepared by (with the downloader’s name) and Approved by, to sign', async () => {
+  it('ends every sheet with Prepared by and Approved by, each name on its line to sign; no date lines', async () => {
     const { wb, below } = await read();
     for (const ws of wb.worksheets) {
       const after = below(ws.name).flat().map(String);
-      expect(after).toEqual(expect.arrayContaining(['Prepared by:', 'Approved by:', 'Signature over printed name', 'Date:']));
-      // Once, on the Prepared by line (column A, two rows under the label); Approved by is left for the approver.
+      expect(after).toEqual(expect.arrayContaining(['Prepared by:', 'Approved by:', 'Signature over printed name']));
+      expect(after.some((t) => /date/i.test(t))).toBe(false);
+      // Once each, on its line: column A (Prepared by) and E (Approved by), two rows under the labels.
       expect(after.filter((t) => t === PREPARER)).toHaveLength(1);
+      expect(after.filter((t) => t === APPROVER)).toHaveLength(1);
       let label = 0;
       ws.eachRow((r, n) => {
         if (r.getCell(1).value === 'Prepared by:') label = n;
       });
+      expect(ws.getCell(label, 5).value).toBe('Approved by:');
       expect(ws.getCell(label + 2, 1).value).toBe(PREPARER);
       expect(ws.getCell(label + 2, 1).border?.bottom?.style).toBe('thin');
-      expect(ws.getCell(label + 2, 5).value ?? null).toBeNull();
+      expect(ws.getCell(label + 2, 5).value).toBe(APPROVER);
+      expect(ws.getCell(label + 2, 5).border?.bottom?.style).toBe('thin');
+      // Each name and its caption centered across its three columns.
+      for (const col of [1, 2, 3, 5, 6, 7]) {
+        expect(ws.getCell(label + 2, col).alignment?.horizontal).toBe('centerContinuous');
+        expect(ws.getCell(label + 3, col).alignment?.horizontal).toBe('centerContinuous');
+      }
     }
   });
 
-  it('leaves the Prepared by line blank when no name is given', async () => {
+  it('leaves the lines blank when no names are given', async () => {
     const { wb, below } = await read(await worksheetWorkbook(view));
-    for (const ws of wb.worksheets) expect(below(ws.name).flat().map(String)).not.toContain(PREPARER);
+    for (const ws of wb.worksheets) {
+      const after = below(ws.name).flat().map(String);
+      expect(after).toEqual(expect.arrayContaining(['Prepared by:', 'Approved by:']));
+      expect(after).not.toContain(PREPARER);
+      expect(after).not.toContain(APPROVER);
+    }
   });
 
   it('leaves out the actual days (they reveal the grace period)', async () => {
@@ -174,7 +190,7 @@ describe('one agent code’s Excel file', () => {
   it('lists only the lines that pay it, with its share, then its total', async () => {
     const mine = payeeLines(view, agent);
     expect(mine.map((m) => m.line.id)).toEqual(['a', 'b']); // the held line pays nobody
-    const { wb, rows, below } = await read(await agentWorkbook(view, agent, PREPARER));
+    const { wb, rows, below } = await read(await agentWorkbook(view, agent, NAMES));
     expect(wb.worksheets.map((w) => w.name)).toEqual(['AGENT A (AS)']);
     const [title, who, header, ...body] = rows('AGENT A (AS)');
     expect(title![0]).toBe('COMMISSION JUNE 2026');
@@ -192,7 +208,10 @@ describe('one agent code’s Excel file', () => {
     const payee = view.summary.payees.find((p) => p.role === 'AS' && p.code === 'AGENT A')!;
     expect(total[col('Commission')]).toBe(Number(payee.amount));
     expect(header!.some((h) => /day|grace/i.test(String(h)))).toBe(false);
-    expect(below('AGENT A (AS)').flat()).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:']));
+    expect(below('AGENT A (AS)').flat()).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:', APPROVER]));
+    // The two title lines are centered over the table's columns.
+    const ws = wb.getWorksheet('AGENT A (AS)')!;
+    for (const r of [1, 2]) for (const c of [1, header!.length]) expect(ws.getCell(r, c).alignment?.horizontal).toBe('centerContinuous');
   });
 });
 
@@ -214,7 +233,7 @@ const at = new Date('2026-12-07T06:00:00.000Z');
 
 describe('commission worksheet PDF', () => {
   it('has the totals by agent code, then every line, without the actual days', () => {
-    const def = worksheetPdfDefinition(view, { at, by: PREPARER });
+    const def = worksheetPdfDefinition(view, { at, by: NAMES });
     const all = texts(def);
     expect(all).toContain('Commission worksheet');
     expect(all.some((t) => t.includes('June 2026'))).toBe(true);
@@ -227,29 +246,45 @@ describe('commission worksheet PDF', () => {
     expect(all.some((t) => /grace/i.test(t))).toBe(false);
     expect(all).toContain('AGENT A');
     expect(all.some((t) => t.includes('Customer not in the Customer List'))).toBe(true);
-    // The last thing in it: the lines to sign, with the downloader's name on Prepared by only.
+    // The last thing in it: the lines to sign, each name under its own label, and no date lines.
     const sign = texts(def.content.at(-1));
     expect(sign).toEqual(expect.arrayContaining(['Prepared by:', 'Approved by:', 'Signature over printed name']));
     expect(sign.filter((t) => t === PREPARER)).toHaveLength(1);
     expect(sign.indexOf(PREPARER)).toBeGreaterThan(sign.indexOf('Prepared by:'));
     expect(sign.indexOf(PREPARER)).toBeLessThan(sign.indexOf('Approved by:'));
+    expect(sign.indexOf(APPROVER)).toBeGreaterThan(sign.indexOf('Approved by:'));
+    expect(sign.some((t) => /date/i.test(t))).toBe(false);
+    // Centered: the pair between two equal spacers, each name centered on its line; and the heading centered.
+    const cols = (def.content.at(-1) as { stack: { columns: { width?: unknown; stack?: { text?: string; alignment?: string }[] }[] }[] }).stack[0]!.columns;
+    expect([cols[0]!.width, cols.at(-1)!.width]).toEqual(['*', '*']);
+    for (const block of cols.slice(1, -1)) for (const t of block.stack!.filter((x) => x.text === PREPARER || x.text === APPROVER || x.text === 'Signature over printed name')) expect(t.alignment).toBe('center');
+    const styles = (def as { styles: Record<string, { alignment?: string }> }).styles;
+    expect([styles.title!.alignment, styles.sub!.alignment]).toEqual(['center', 'center']);
+    // The summary figures (Total commission and the rest): a centered row of tiles, each centered.
+    const row = def.content.find((c) => typeof c === 'object' && c !== null && 'columns' in c && JSON.stringify(c).includes('Total commission')) as {
+      columns: { width?: unknown; stack?: { alignment?: string }[] }[];
+    };
+    expect([row.columns[0]!.width, row.columns.at(-1)!.width]).toEqual(['*', '*']);
+    for (const t of row.columns.slice(1, -1)) expect(t.stack!.map((x) => x.alignment)).toEqual(['center', 'center']);
   });
 
   it('for one agent code lists only the lines that pay it', () => {
-    const def = agentPdfDefinition(view, agent, { at, by: PREPARER });
+    const def = agentPdfDefinition(view, agent, { at, by: NAMES });
     const all = texts(def);
     expect(all).toContain('Commission · AGENT A · Juana Example');
     expect(all).toContain('ORX000000002');
     expect(all).not.toContain('ORX000000003'); // the held line
     const [lines] = tableHeaders(def);
     expect(lines).toEqual(['Collected', 'OR no.', 'Invoice date', 'Invoice no.', 'Customer', 'Item', 'Liters', 'Total sales', 'Term', 'Volume', 'Price', 'Less TP', 'Floor', 'Commission']);
-    expect(texts(def.content.at(-1))).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:']));
-    // Without a name, the line is left to write on.
-    expect(texts(agentPdfDefinition(view, agent, { at }).content.at(-1))).not.toContain(PREPARER);
+    expect(texts(def.content.at(-1))).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:', APPROVER]));
+    // Without names, the lines are left to write on.
+    const blank = texts(agentPdfDefinition(view, agent, { at }).content.at(-1));
+    expect(blank).not.toContain(PREPARER);
+    expect(blank).not.toContain(APPROVER);
   });
 
   it('renders as PDF files', async () => {
-    for (const file of [await worksheetPdf(view, PREPARER), await agentPdf(view, agent, PREPARER), await agentPdf(view, agent)]) {
+    for (const file of [await worksheetPdf(view, NAMES), await agentPdf(view, agent, NAMES), await agentPdf(view, agent)]) {
       expect(file.subarray(0, 5).toString('latin1')).toBe('%PDF-');
       expect(file.length).toBeGreaterThan(1000);
     }

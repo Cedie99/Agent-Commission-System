@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus } from 'lucide-react';
 import { useState } from 'react';
-import { FIELDS_BY_TYPE, type ImportType, type ReportAgent } from '@ocs/shared';
+import { FIELDS_BY_TYPE, type FileSignatures, type ImportType, type ReportAgent } from '@ocs/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { Alert, Badge, Card, CardContent, CardHeader, CardTitle, Field, Input, PageHeader, Textarea } from '@/components/ui/primitives';
@@ -15,12 +15,84 @@ export const Route = createFileRoute('/_app/settings')({ component: SettingsPage
 function SettingsPage() {
   return (
     <>
-      <PageHeader title="Settings" description="Reference data for the deposit collection report, and how ERIC6 price list files are read." />
+      <PageHeader title="Settings" description="The names on downloaded commission files, reference data for the deposit collection report, and how ERIC6 price list files are read." />
       <div className="flex flex-col gap-3">
+        <FileSignaturesCard />
         <AgentListCard />
         <PriceListMappingsCard />
       </div>
     </>
+  );
+}
+
+/**
+ * The names printed on the Prepared by and Approved by lines of the commission worksheet's downloaded files
+ * (PUT /settings/file-signatures). Saved in the database, not in the code.
+ */
+function FileSignaturesCard() {
+  const qc = useQueryClient();
+  const saved = useQuery({ queryKey: ['file-signatures'], queryFn: () => api<FileSignatures>('/settings/file-signatures') });
+  /** null: showing what's saved. */
+  const [form, setForm] = useState<{ preparedBy: string; approvedBy: string } | null>(null);
+  const values = form ?? { preparedBy: saved.data?.preparedBy ?? '', approvedBy: saved.data?.approvedBy ?? '' };
+  const writable = can('commission:write');
+  const save = useMutation({
+    mutationFn: () => api<FileSignatures>('/settings/file-signatures', { method: 'PUT', json: values }),
+    onSuccess: (data) => {
+      qc.setQueryData(['file-signatures'], data);
+      setForm(null);
+    },
+  });
+  const changed = form !== null && (form.preparedBy.trim() !== (saved.data?.preparedBy ?? '') || form.approvedBy.trim() !== (saved.data?.approvedBy ?? ''));
+
+  return (
+    <Card className="max-w-3xl">
+      <CardHeader>
+        <CardTitle>Names on downloaded files</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <p className="text-[13px] text-muted-foreground">
+          Printed on the Prepared by and Approved by lines at the end of every Excel and PDF file from the Commission worksheet (the month, one agent code, and the
+          Weekly (AS) files), with room above each name to sign. Prepared by left blank: the name of the account downloading the file. Approved by left blank: a
+          blank line to write on.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Prepared by">
+            <Input
+              value={values.preparedBy}
+              onChange={(e) => setForm({ ...values, preparedBy: e.target.value })}
+              disabled={!writable || saved.isLoading}
+              maxLength={120}
+              placeholder="The downloading account’s name"
+            />
+          </Field>
+          <Field label="Approved by">
+            <Input
+              value={values.approvedBy}
+              onChange={(e) => setForm({ ...values, approvedBy: e.target.value })}
+              disabled={!writable || saved.isLoading}
+              maxLength={120}
+              placeholder="A blank line to write on"
+            />
+          </Field>
+        </div>
+        {saved.error && <Alert>{saved.error.message}</Alert>}
+        {save.error && <Alert>{save.error.message}</Alert>}
+        {save.isSuccess && !form && <Alert tone="info">Saved. The next file anyone downloads uses these names.</Alert>}
+        {writable && (
+          <div className="flex justify-end gap-2">
+            {form && (
+              <Button variant="outline" onClick={() => setForm(null)}>
+                Cancel
+              </Button>
+            )}
+            <Button onClick={() => save.mutate()} disabled={!changed || save.isPending}>
+              {save.isPending ? 'Saving…' : 'Save names'}
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

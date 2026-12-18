@@ -1,30 +1,81 @@
 /** Sign-in account dialogs, shared by the Admin dashboard and the Users page. */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Calculator, Eye, EyeOff, ShieldCheck, Tags, Trash2, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
-import { commissionTeam, ROLE_CODES, ROLE_LABELS, type RoleCode, type UserView } from '@ocs/shared';
+import { ACCOUNT_ROLES, ROLE_LABELS, type AccountRole, type RoleCode, type UserView } from '@ocs/shared';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
-import { Alert, Field, Input, Select } from '@/components/ui/primitives';
-import { api, type Paged } from '@/lib/api';
+import { Alert, Badge, Field, Input, Select } from '@/components/ui/primitives';
+import { api } from '@/lib/api';
 import { getSession } from '@/lib/auth';
+import { cn } from '@/lib/utils';
 
-interface Person {
-  id: string;
-  code: string;
-  fullName: string;
-  role: string;
-}
 interface Form {
   email: string;
   name: string;
   password: string;
-  roles: RoleCode[];
-  personId: string | null;
+  role: AccountRole | '';
   isActive: boolean;
 }
-const EMPTY: Form = { email: '', name: '', password: '', roles: [], personId: null, isActive: true };
+const EMPTY: Form = { email: '', name: '', password: '', role: '', isActive: true };
+export const isAccountRole = (r: RoleCode): r is AccountRole => (ACCOUNT_ROLES as readonly RoleCode[]).includes(r);
+/** The role's name in the dropdown and on the Users page. */
+export const roleLabel = (r: RoleCode) => (r === 'SSD' ? 'Sales Support' : ROLE_LABELS[r]);
+/** What each role opens, shown under the dropdown and on the Users page. */
+export const ROLE_NOTES: Record<AccountRole, string> = {
+  ADMIN: 'Every page, including Users.',
+  FINANCE: 'Everything except Users and the Admin dashboard.',
+  SSD: 'Only the price lists: Channel pricelists and Price Lists.',
+};
+/** Each role's icon and badge colors: brand green for Admin, gold for Finance, plain for Sales Support. */
+export const ROLE_STYLE: Record<AccountRole, { icon: LucideIcon; className: string }> = {
+  ADMIN: { icon: ShieldCheck, className: 'border-brand/25 bg-brand/10 text-brand' },
+  FINANCE: { icon: Calculator, className: 'border-gold/50 bg-gold/15 text-foreground' },
+  SSD: { icon: Tags, className: 'border-border bg-muted text-foreground' },
+};
+
+/** A role as a badge with its icon. A role no longer offered (Sales or RSR team) shows plain, with a hint. */
+export function RoleBadge({ role }: { role: RoleCode }) {
+  const s = isAccountRole(role) ? ROLE_STYLE[role] : undefined;
+  return (
+    <Badge
+      className={cn('gap-1', s?.className ?? 'border-dashed bg-transparent text-muted-foreground')}
+      title={isAccountRole(role) ? `Opens: ${ROLE_NOTES[role]}` : 'No longer offered: open the account to give it a role'}
+    >
+      {s && <s.icon className="size-3" />}
+      {roleLabel(role)}
+    </Badge>
+  );
+}
+/**
+ * An account has one role. Each one opens everything the next one does (Admin > Finance > Sales Support), so an older
+ * account with several keeps the widest of them.
+ */
+const roleOf = (roles: readonly RoleCode[]): AccountRole | '' => ACCOUNT_ROLES.find((r) => roles.includes(r)) ?? '';
 /** The API refuses anything shorter (ResetPasswordDto, CreateUserDto). */
 const MIN_PASSWORD = 8;
+
+/**
+ * A new password, hidden as dots while it's typed (someone may be looking at the screen). The eye button shows it, to
+ * check it before giving it to the person. `new-password` keeps the browser from filling in the Admin's own password.
+ */
+function NewPasswordInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <Input type={show ? 'text' : 'password'} value={value} onChange={(e) => onChange(e.target.value)} autoComplete="new-password" className="pr-9" />
+      <button
+        type="button"
+        onClick={() => setShow((v) => !v)}
+        aria-label={show ? 'Hide password' : 'Show password'}
+        title={show ? 'Hide password' : 'Show password'}
+        className="absolute inset-y-0 right-0 flex w-9 items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+      >
+        {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+      </button>
+    </div>
+  );
+}
 
 export const useUsers = () => useQuery({ queryKey: ['users'], queryFn: () => api<UserView[]>('/users') });
 
@@ -50,12 +101,13 @@ export function UserDialog({ user, onClose }: { user: UserView | null | undefine
 
 function UserForm({ user, onDone }: { user: UserView | null; onDone: () => void }) {
   const refresh = useRefreshAccounts();
-  const users = useUsers();
-  const people = useQuery({ queryKey: ['people-all'], queryFn: () => api<Paged<Person>>('/people?pageSize=500') });
-  const [f, setF] = useState<Form>(user ? { email: user.email, name: user.name ?? '', password: '', roles: user.roles, personId: user.personId, isActive: user.isActive } : EMPTY);
+  const [f, setF] = useState<Form>(user ? { email: user.email, name: user.name ?? '', password: '', role: roleOf(user.roles), isActive: user.isActive } : EMPTY);
+  // An older account can still have a role that's no longer offered (a Sales or RSR team role): saving drops it.
+  const dropped = (user?.roles ?? []).filter((r) => !isAccountRole(r));
   const save = useMutation({
     mutationFn: () => {
-      const { password, ...account } = f;
+      const { password, role, ...rest } = f;
+      const account = { ...rest, roles: role ? [role] : [] };
       return user ? api(`/users/${user.id}`, { method: 'PUT', json: account }) : api('/users', { method: 'POST', json: { ...account, password } });
     },
     onSuccess: () => {
@@ -65,49 +117,36 @@ function UserForm({ user, onDone }: { user: UserView | null; onDone: () => void 
   });
 
   const set = (patch: Partial<Form>) => setF((x) => ({ ...x, ...patch }));
-  const toggleRole = (r: RoleCode) => set({ roles: f.roles.includes(r) ? f.roles.filter((x) => x !== r) : [...f.roles, r] });
   const isSelf = !!user && user.id === getSession()?.user.id;
-  const needsPerson = commissionTeam(f.roles) !== null && !f.personId;
-  // One account per person: hide people who already have someone else's account.
-  const takenBy = new Map((users.data ?? []).filter((u) => u.personId).map((u) => [u.personId!, u.id]));
-  const personOptions = (people.data?.items ?? []).filter((p) => !takenBy.has(p.id) || takenBy.get(p.id) === user?.id);
 
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <Field label="Email">
         <Input type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} autoComplete="off" />
       </Field>
-      <Field label="Name" hint="Printed as Prepared by on the commission worksheet files this person downloads. Left blank: the linked person's name, or a blank line to write on (never the email).">
+      <Field label="Name" hint="Shown after signing in. Printed as Prepared by on the commission worksheet files this person downloads when Settings names no one else (never the email).">
         <Input value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. Juan Dela Cruz" autoComplete="off" maxLength={120} />
       </Field>
       {!user && (
-        <Field label="Temporary password" hint="At least 8 characters. Give it to the person directly.">
-          <Input type="text" value={f.password} onChange={(e) => set({ password: e.target.value })} autoComplete="new-password" />
+        <Field label="Temporary password" hint="At least 8 characters, hidden as you type (the eye shows it). Give it to the person directly.">
+          <NewPasswordInput value={f.password} onChange={(password) => set({ password })} />
         </Field>
       )}
-      <Field label="Linked person" hint="Required for Sales and RSR team accounts: it decides whose commission they see." className={user ? 'sm:col-span-2' : ''}>
-        <Select value={f.personId ?? ''} onChange={(e) => set({ personId: e.target.value || null })}>
-          <option value="">— none (staff account) —</option>
-          {personOptions.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.code} · {p.fullName} ({p.role})
+      <Field label="Role" hint={f.role ? `Opens: ${ROLE_NOTES[f.role]}` : 'What the person can open.'}>
+        <Select value={f.role} onChange={(e) => set({ role: e.target.value as AccountRole | '' })}>
+          {!f.role && <option value="">Choose a role…</option>}
+          {ACCOUNT_ROLES.map((r) => (
+            <option key={r} value={r}>
+              {roleLabel(r)}
             </option>
           ))}
         </Select>
       </Field>
-      <div className="flex flex-col gap-1 sm:col-span-2">
-        <span className="text-xs font-medium text-muted-foreground">Roles</span>
-        <div className="grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
-          {ROLE_CODES.map((r) => (
-            <label key={r} className="flex items-center gap-2 text-[13px]">
-              <input type="checkbox" checked={f.roles.includes(r)} onChange={() => toggleRole(r)} />
-              <span className="w-14 font-mono text-[12px]">{r}</span>
-              <span className="text-muted-foreground">{ROLE_LABELS[r]}</span>
-            </label>
-          ))}
-        </div>
-        {needsPerson && <span className="text-xs text-warning">Sales and RSR team accounts must be linked to a person.</span>}
-      </div>
+      {dropped.length > 0 && (
+        <span className="text-xs text-warning sm:col-span-2">
+          This account also has {dropped.map((r) => ROLE_LABELS[r]).join(', ')}, which is no longer offered. Saving keeps only the role chosen here.
+        </span>
+      )}
       <label className="flex items-center gap-2 text-[13px] sm:col-span-2">
         <input type="checkbox" checked={f.isActive} onChange={(e) => set({ isActive: e.target.checked })} /> Can sign in (active)
       </label>
@@ -174,8 +213,8 @@ function PasswordForm({ initialUserId, onDone }: { initialUserId: string | null;
           ))}
         </Select>
       </Field>
-      <Field label="New password" hint="At least 8 characters.">
-        <Input type="text" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
+      <Field label="New password" hint="At least 8 characters, hidden as you type (the eye shows it).">
+        <NewPasswordInput value={password} onChange={setPassword} />
       </Field>
       {change.error && <Alert>{change.error.message}</Alert>}
       <div className="flex justify-end gap-2">
@@ -187,5 +226,45 @@ function PasswordForm({ initialUserId, onDone }: { initialUserId: string | null;
         </Button>
       </div>
     </div>
+  );
+}
+
+/** Confirm deleting an account. Closed while `user` is undefined. */
+export function DeleteUserDialog({ user, onClose }: { user: UserView | undefined; onClose: () => void }) {
+  const refresh = useRefreshAccounts();
+  const del = useMutation({
+    mutationFn: (id: string) => api(`/users/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      refresh();
+      onClose();
+    },
+  });
+  return (
+    <Dialog open={user !== undefined} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title="Delete user">
+        {user && (
+          <div className="flex flex-col gap-3 text-[13px]">
+            <p>
+              Delete <span className="font-medium">{user.email}</span>
+              {user.name ? ` (${user.name})` : ''}?
+            </p>
+            <ul className="list-disc space-y-1 pl-5 text-muted-foreground">
+              <li>They can't sign in any more, and are signed out right away if they're using the app now.</li>
+              <li>The account leaves this list. What they did (uploads, locked payouts, changes) still shows their email.</li>
+              <li>Adding a new user with the same email later brings the account back.</li>
+            </ul>
+            {del.error && <Alert>{del.error.message}</Alert>}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button variant="destructive" onClick={() => del.mutate(user.id)} disabled={del.isPending}>
+                <Trash2 /> {del.isPending ? 'Deleting…' : 'Delete user'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

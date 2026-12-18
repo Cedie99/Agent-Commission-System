@@ -37,3 +37,19 @@ export function engineSettingProblem(key: string, value: unknown): string | null
   const r = schema.safeParse(value);
   return r.success ? null : (r.error.issues[0]?.message ?? 'That value isn’t valid');
 }
+
+/**
+ * The names printed on the "Prepared by" and "Approved by" lines of the commission worksheet's downloaded files
+ * (Settings → Names on downloaded files). Kept in the database (an EngineSetting row with this key), never in code: the
+ * repository is public. A blank Prepared by falls back to the downloading account's name; a blank Approved by stays a
+ * blank line to write on.
+ */
+export const FILE_SIGNATURES_KEY = 'fileSignatures';
+const signatureName = z
+  .string()
+  .trim()
+  .max(120, 'Keep the name under 120 characters')
+  .nullish()
+  .transform((s) => s || null);
+export const FileSignaturesDto = z.object({ preparedBy: signatureName, approvedBy: signatureName });
+export type FileSignatures = z.infer<typeof FileSignaturesDto>;

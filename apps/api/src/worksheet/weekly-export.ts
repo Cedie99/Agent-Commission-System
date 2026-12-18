@@ -5,15 +5,16 @@
  * with the lines collected (OR/CR date) in the week, and earlier collections when asked, to pay and already paid,
  * then the totals.
  * Like the worksheet files they leave out actual days (they reveal the confidential grace period), and end with
- * "Prepared by" (the downloading account's name) and "Approved by" lines to sign. Lines on hold pay nothing: not listed.
+ * "Prepared by" and "Approved by" lines to sign, with the names from Settings (settings/file-signatures.ts). Lines on hold pay nothing: not listed.
  */
 import { D, formatDecimal, formatPHP, sum, type WeekPeriod, type WeeklyFileAgent, type WeeklyFileRow } from '@ocs/shared';
 import ExcelJS from 'exceljs';
 import { dateFromIso } from '../common/convert';
 import { GREY, pdfDocument, pdfTable, renderPdf, signatures, type PdfContent } from '../common/pdf';
-import { ACCOUNTING, addSignatures, DATE, excelNumber } from '../common/xlsx';
+import { ACCOUNTING, addSignatures, centerAcross, DATE, excelNumber } from '../common/xlsx';
 import { amount, prepared, shortDate, tile, tiles } from './worksheet-pdf';
 import { nameOf, withName, type FileFormat } from './worksheet-export';
+import type { SignatureNames } from '../common/signature-names';
 
 /** What a weekly file is made from. */
 export interface WeeklyFile {
@@ -85,7 +86,7 @@ const xCell = (kind: XKind, v: string | null): ExcelJS.CellValue => {
 };
 
 /** The week (or one Account Specialist's week) as an .xlsx: one sheet in Finance's WEEKLY COMMISSION layout. */
-export async function weeklyWorkbook(f: WeeklyFile, preparedBy?: string): Promise<Buffer> {
+export async function weeklyWorkbook(f: WeeklyFile, names?: SignatureNames): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet(f.code ? `${f.code} (AS)`.replace(/[\\/?*[\]:]/g, '-').slice(0, 31) : 'Weekly commission');
   ws.columns = X_COLUMNS.map((c) => ({ width: c.width }));
@@ -98,9 +99,11 @@ export async function weeklyWorkbook(f: WeeklyFile, preparedBy?: string): Promis
     });
   };
 
+  // The heading, centered over the table's columns.
   text(`WEEKLY COMMISSION FOR ${f.week.label.toUpperCase()}${f.code ? ` · ${withName(f.agentNames, f.code)}` : ''}`, { bold: true, size: 14 });
   text(range(f));
   text(`From ${f.fileName}. Prepared ${prepared(new Date())}: shares not paid yet can still change until they are locked.`, { color: { argb: 'FF666666' } });
+  for (let r = 1; r <= 3; r++) centerAcross(ws, r, 1, X_COLUMNS.length);
   ws.addRow([]);
 
   for (const a of f.agents) {
@@ -131,7 +134,7 @@ export async function weeklyWorkbook(f: WeeklyFile, preparedBy?: string): Promis
     row.font = { ...FONT, bold: true };
   }
   if (!f.agents.length) text('Nothing paid or to pay to Account Specialists for this week.');
-  addSignatures(ws, FONT, preparedBy);
+  addSignatures(ws, FONT, names);
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
@@ -196,7 +199,7 @@ function agentBlock(a: WeeklyFileAgent, heading: boolean, names?: Record<string,
 }
 
 /** The week, or one Account Specialist's week, as a pdfmake definition. */
-export function weeklyPdfDefinition(f: WeeklyFile, { by, at = new Date() }: { by?: string; at?: Date } = {}) {
+export function weeklyPdfDefinition(f: WeeklyFile, { by, at = new Date() }: { by?: SignatureNames; at?: Date } = {}) {
   const g = grand(f);
   const one = f.code ? f.agents[0] : undefined;
   const content: PdfContent[] = [
@@ -235,4 +238,4 @@ export function weeklyPdfDefinition(f: WeeklyFile, { by, at = new Date() }: { by
   return pdfDocument({ title, footer: `Weekly commission · ${f.week.label}${f.code ? ` · ${withName(f.agentNames, f.code)} (AS)` : ''}`, content });
 }
 
-export const weeklyPdf = (f: WeeklyFile, preparedBy?: string) => renderPdf(weeklyPdfDefinition(f, { by: preparedBy }));
+export const weeklyPdf = (f: WeeklyFile, names?: SignatureNames) => renderPdf(weeklyPdfDefinition(f, { by: names }));

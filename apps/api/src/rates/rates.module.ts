@@ -405,19 +405,19 @@ export class RatesController {
   }
 
   @Get('erp-price-lists')
-  @RequirePermission('rates:read')
+  @RequirePermission('pricelists:read')
   listErpPriceLists() {
     return this.rates.listErpPriceLists();
   }
 
   @Get('erp-price-lists/items')
-  @RequirePermission('rates:read')
+  @RequirePermission('pricelists:read')
   listErpPriceListItems(@Query(new ZodPipe(ErpItemsQuery)) q: ErpItemsQuery) {
     return this.rates.listErpPriceListItems(q);
   }
 
   @Put('erp-price-lists/items/:id/price')
-  @RequirePermission('rates:write')
+  @RequirePermission('pricelists:write')
   updateErpPrice(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodPipe(UpdateListPriceDto)) dto: UpdateListPriceDto, @CurrentUser() u: RequestUser) {
     return this.rates.updateErpPrice(id, dto, u);
   }

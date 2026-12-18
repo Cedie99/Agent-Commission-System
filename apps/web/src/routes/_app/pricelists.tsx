@@ -31,7 +31,7 @@ function coverage(list: ChannelPricelistView[], p: ChannelPricelistView) {
 
 function PricelistsPage() {
   const qc = useQueryClient();
-  const canWrite = can('masterdata:write');
+  const canWrite = can('pricelists:write');
   const versions = useQuery({ queryKey: ['channel-pricelists'], queryFn: () => api<ChannelPricelistView[]>('/channel-pricelists') });
   const [chosen, setChosen] = useState<string | null>(null);
   const [per, setPer] = useState<'liter' | 'pkg'>('liter');

@@ -27,6 +27,7 @@ import {
   CreateImportDto,
   D,
   ImportMappingConfig,
+  importPermission,
   mapRawReportHeaders,
   packagingOf,
   parseRawReportRow,
@@ -57,7 +58,7 @@ import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
-import { CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
+import { assertPermission, CurrentUser, RequirePermission, type RequestUser } from '../common/auth';
 import { dateFromIso, isoDate, toPrisma, toPrismaOrNull } from '../common/convert';
 import { PrismaService } from '../common/prisma.service';
 import { sendXlsx } from '../common/xlsx';
@@ -491,6 +492,13 @@ export class ImportsService implements OnModuleInit {
     return rows.map((b) => this.batchView(b, users.get(b.uploadedById) ?? b.uploadedById));
   }
 
+  /** An import's type, for the permission it needs (price list imports belong to the price list pages). */
+  async typeOf(id: string): Promise<ImportType> {
+    const b = await this.prisma.importBatch.findUnique({ where: { id }, select: { type: true } });
+    if (!b) throw new NotFoundException();
+    return b.type;
+  }
+
   async view(id: string): Promise<ImportBatchView> {
     const b = await this.prisma.importBatch.findUnique({ where: { id } });
     if (!b) throw new NotFoundException();
@@ -718,32 +726,47 @@ export class ImportsService implements OnModuleInit {
   }
 }
 
+/**
+ * Deposit report imports need imports:*; price list imports need pricelists:* (Sales Support), see importPermission.
+ * Routes shared by both let either in, then check the one the import's type needs.
+ */
+const READ = ['imports:read', 'pricelists:read'] as const;
+const WRITE = ['imports:write', 'pricelists:write'] as const;
+
 @Controller('imports')
 export class ImportsController {
   constructor(private readonly svc: ImportsService) {}
 
+  private async allow(u: RequestUser, id: string, access: 'read' | 'write') {
+    assertPermission(u, importPermission(await this.svc.typeOf(id), access));
+  }
+
   @Post()
-  @RequirePermission('imports:write')
+  @RequirePermission(WRITE)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_MB * 1024 * 1024 } }))
   upload(@UploadedFile() file: Express.Multer.File | undefined, @Body(new ZodPipe(CreateImportDto)) dto: z.infer<typeof CreateImportDto>, @CurrentUser() u: RequestUser) {
+    assertPermission(u, importPermission(dto.type, 'write'));
     return this.svc.upload(file, dto, u);
   }
 
   @Get()
-  @RequirePermission('imports:read')
-  list(@Query('type') type?: ImportType) {
+  @RequirePermission(READ)
+  list(@CurrentUser() u: RequestUser, @Query('type') type?: ImportType) {
+    assertPermission(u, type ? importPermission(type, 'read') : 'imports:read');
     return this.svc.list(type);
   }
 
   @Get(':id')
-  @RequirePermission('imports:read')
-  get(@Param('id', ParseUUIDPipe) id: string) {
+  @RequirePermission(READ)
+  async get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+    await this.allow(u, id, 'read');
     return this.svc.view(id);
   }
 
   @Get(':id/rows')
-  @RequirePermission('imports:read')
-  rows(@Param('id', ParseUUIDPipe) id: string, @Query(new ZodPipe(RowsQuery)) q: z.infer<typeof RowsQuery>) {
+  @RequirePermission(READ)
+  async rows(@Param('id', ParseUUIDPipe) id: string, @Query(new ZodPipe(RowsQuery)) q: z.infer<typeof RowsQuery>, @CurrentUser() u: RequestUser) {
+    await this.allow(u, id, 'read');
     return this.svc.rows(id, q);
   }
 
@@ -772,28 +795,32 @@ export class ImportsController {
   }
 
   @Get(':id/error-report')
-  @RequirePermission('imports:read')
-  async errorReport(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+  @RequirePermission(READ)
+  async errorReport(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser, @Res() res: Response) {
+    await this.allow(u, id, 'read');
     const { fileName, buffer } = await this.svc.errorReport(id);
     sendXlsx(res, fileName, buffer);
   }
 
   @Post(':id/commit')
-  @RequirePermission('imports:write')
-  commit(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+  @RequirePermission(WRITE)
+  async commit(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+    await this.allow(u, id, 'write');
     return this.svc.commit(id, u);
   }
 
   @Post(':id/discard')
-  @RequirePermission('imports:write')
-  discard(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+  @RequirePermission(WRITE)
+  async discard(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+    await this.allow(u, id, 'write');
     return this.svc.discard(id, u);
   }
 
   @Delete(':id')
   @HttpCode(204)
-  @RequirePermission('imports:write')
-  delete(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+  @RequirePermission(WRITE)
+  async delete(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: RequestUser) {
+    await this.allow(u, id, 'write');
     return this.svc.delete(id, u);
   }
 }

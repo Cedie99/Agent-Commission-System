@@ -65,6 +65,8 @@ const lines = [toPay, paid, z, held];
 
 const weekFile = (code?: string): WeeklyFile => ({ week, collectedFrom: week.start, fileName: 'deposit.xlsx', agents: weeklyFileAgents(lines, week, week.start, code), code, agentNames: { 'AGENT A': 'Juana Example' } });
 const PREPARER = 'Sample Preparer';
+const APPROVER = 'Sample Approver';
+const NAMES = { preparedBy: PREPARER, approvedBy: APPROVER };
 
 async function cells(buffer: Buffer) {
   const wb = new ExcelJS.Workbook();
@@ -88,7 +90,7 @@ describe('weekly AS commission files', () => {
   });
 
   it('Excel: one block per Account Specialist, to pay and already paid, then the totals; nothing on hold', async () => {
-    const { flat } = await cells(await weeklyWorkbook(weekFile(), PREPARER));
+    const { flat } = await cells(await weeklyWorkbook(weekFile(), NAMES));
     expect(flat).toEqual(expect.arrayContaining(['ACCOUNT SPECIALIST: AGENT A · Juana Example', 'ACCOUNT SPECIALIST: AGENT Z', 'To pay', 'Paid 2026-06-22', 'TO PAY', 'ALREADY PAID', 'GRAND TOTAL']));
     expect(flat).toContain('ORXa');
     expect(flat).toContain('ORXb');
@@ -98,9 +100,10 @@ describe('weekly AS commission files', () => {
     expect(flat).toContain(String(Number(D(as.amount).times(2).plus(zAmount).toFixed(2)))); // grand total
   });
 
-  it('Excel: ends with Prepared by (the downloader’s name) and Approved by; no actual days', async () => {
-    const { flat, rows } = await cells(await weeklyWorkbook(weekFile(), PREPARER));
-    expect(flat).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:']));
+  it('Excel: ends with Prepared by and Approved by, with their names and no date lines; no actual days', async () => {
+    const { flat, rows } = await cells(await weeklyWorkbook(weekFile(), NAMES));
+    expect(flat).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:', APPROVER]));
+    expect(flat).not.toContain('Date:');
     const headers = rows.filter((r) => r.includes('INVOICE DATE')).flat().map(String);
     expect(headers.length).toBeGreaterThan(0);
     expect(headers.some((h) => /day|grace/i.test(h))).toBe(false);
@@ -109,26 +112,26 @@ describe('weekly AS commission files', () => {
   });
 
   it('one Account Specialist: only their lines', async () => {
-    const { flat } = await cells(await weeklyWorkbook(weekFile('AGENT A'), PREPARER));
+    const { flat } = await cells(await weeklyWorkbook(weekFile('AGENT A'), NAMES));
     expect(flat).toContain('ACCOUNT SPECIALIST: AGENT A · Juana Example');
     expect(flat).not.toContain('ACCOUNT SPECIALIST: AGENT Z');
     expect(flat).not.toContain('ORXc');
   });
 
   it('PDF: the totals by Account Specialist, each one’s lines, signatures; no actual days', async () => {
-    const def = weeklyPdfDefinition(weekFile(), { by: PREPARER, at: new Date('2026-06-22T00:00:00Z') });
+    const def = weeklyPdfDefinition(weekFile(), { by: NAMES, at: new Date('2026-06-22T00:00:00Z') });
     const all = texts(def.content);
     expect(all).toEqual(expect.arrayContaining(['By Account Specialist', 'Account Specialist: AGENT A · Juana Example', 'Account Specialist: AGENT Z', 'Juana Example', 'ORXa', 'ORXb', 'Paid 2026-06-22', 'To pay']));
     expect(all).not.toContain('ORXh');
     expect(all.some((t) => /actual|grace|days/i.test(t))).toBe(false);
-    expect(texts(def.content.at(-1))).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:']));
-    const one = texts(weeklyPdfDefinition(weekFile('AGENT A'), { by: PREPARER }).content);
+    expect(texts(def.content.at(-1))).toEqual(expect.arrayContaining(['Prepared by:', PREPARER, 'Approved by:', APPROVER]));
+    const one = texts(weeklyPdfDefinition(weekFile('AGENT A'), { by: NAMES }).content);
     expect(one).not.toContain('ORXc');
     expect(one).not.toContain('By Account Specialist');
   });
 
   it('render as PDF files, also for an empty week', async () => {
-    for (const f of [await weeklyPdf(weekFile(), PREPARER), await weeklyPdf(weekFile('AGENT A')), await weeklyPdf({ ...weekFile(), agents: [] })]) {
+    for (const f of [await weeklyPdf(weekFile(), NAMES), await weeklyPdf(weekFile('AGENT A')), await weeklyPdf({ ...weekFile(), agents: [] })]) {
       expect(f.subarray(0, 5).toString()).toBe('%PDF-');
     }
   });
